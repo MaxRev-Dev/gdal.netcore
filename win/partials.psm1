@@ -427,6 +427,11 @@ function Build-Gdal {
     # check after Get-CollectDeps is what catches "found the SDK copy instead".
     $env:PG_ROOT_ARG = "-DPostgreSQL_ROOT=$env:VCPKG_INSTALLED"
 
+    # Pin both headers and import library to vcpkg so CMake cannot mix them
+    # with the older Xerces installation in the GisInternals SDK.
+    $env:XERCES_INCLUDE_ARG = "-DXercesC_INCLUDE_DIR:PATH=$env:VCPKG_INSTALLED\include"
+    $env:XERCES_LIBRARY_ARG = "-DXercesC_LIBRARY:FILEPATH=$env:VCPKG_INSTALLED\lib\xerces-c_3.lib"
+
     # HDF5, netCDF-C and CFITSIO must resolve from vcpkg, not from the GisInternals
     # SDK (see issue #246). HDF4 (hdf.dll, mfhdf.dll, xdr.dll) intentionally stays
     # from the SDK - it has no vcpkg port.
@@ -533,6 +538,9 @@ function Build-Gdal {
         $env:Poppler_INCLUDE_DIR $env:Poppler_LIBRARY `
         $env:PG_ROOT_ARG `
         -DGDAL_USE_POSTGRESQL=ON `
+        $env:XERCES_INCLUDE_ARG `
+        $env:XERCES_LIBRARY_ARG `
+        -DGDAL_USE_XERCESC=ON `
         $env:HDF5_ROOT_ARG `
         $env:HDF5_C_INCLUDE_ARG `
         $env:HDF5_CXX_INCLUDE_ARG `
@@ -631,6 +639,15 @@ function Build-CsharpBindings {
         throw "Packaged libpq.dll is not the vcpkg build. Expected a copy of $vcpkgPq (see #241)."
     }
     Write-BuildStep "Verified packaged libpq.dll comes from vcpkg"
+
+    # Require the runtime imported by GDAL to be the vcpkg build.
+    $vcpkgXerces = "$env:VCPKG_INSTALLED\bin\xerces-c_3_3.dll"
+    $packagedXerces = Join-Path "$outputPath" "xerces-c_3_3.dll"
+    if (-not (Test-Path $vcpkgXerces) -or -not (Test-Path $packagedXerces) -or
+        (Get-FileHash $packagedXerces).Hash -ne (Get-FileHash $vcpkgXerces).Hash) {
+        throw "Packaged xerces-c_3_3.dll is not the vcpkg build. Expected a copy of $vcpkgXerces."
+    }
+    Write-BuildStep "Verified packaged xerces-c_3_3.dll comes from vcpkg"
 
     # Same guard for HDF5, netCDF and CFITSIO (#246). Copy-DependentDLLs falls back
     # to SDK_PREFIX\bin, which still carries the old SDK builds.
