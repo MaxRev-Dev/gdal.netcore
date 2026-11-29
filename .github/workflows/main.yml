@@ -209,7 +209,12 @@ jobs:
             dotnet add "$project" package MaxRev.Gdal.Universal --version ${{ env.PACKAGES_VERSION }} --source local.ci --no-restore
           done
           dotnet restore --ignore-failed-sources ${{ env.TEST_PROJECT }}
-          dotnet test --no-restore ${{ env.TEST_PROJECT }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-unix/.ci-build-times.txt --component 'Universal tests' -- dotnet test --no-restore '${{ env.TEST_PROJECT }}' --logger 'trx;LogFileName=universal.trx' --results-directory '${{ github.workspace }}/build-unix/universal-test-results'
+
+      - name: Universal test summary
+        if: always()
+        continue-on-error: true
+        run: python3 ../shared/scripts/ci-summary.py summary --title 'Universal bundle tests' --times ../build-unix/.ci-build-times.txt --trx ../build-unix/universal-test-results >> "$GITHUB_STEP_SUMMARY"
 
       - name: Store packages as artifact
         uses: actions/upload-artifact@v7.0.2

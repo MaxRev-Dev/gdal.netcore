@@ -34,23 +34,24 @@ try {
     
     Get-VisualStudioVars
 
-    Get-VcpkgInstallation -bootstrapVcpkg $bootstrapVcpkg
-
-    Write-BuildInfo "Using shared vcpkg authority files shared/vcpkg.json, shared/vcpkg-configuration.json, and shared/vcpkg-lock.json"
-    Install-VcpkgPackagesSharedConfig $installVcpkgPackages
+    Invoke-BuildTiming 'vcpkg dependencies (including HDF)' {
+        Get-VcpkgInstallation -bootstrapVcpkg $bootstrapVcpkg
+        Write-BuildInfo "Using shared vcpkg authority files shared/vcpkg.json, shared/vcpkg-configuration.json, and shared/vcpkg-lock.json"
+        Install-VcpkgPackagesSharedConfig $installVcpkgPackages
+    }
 
     Get-GdalSdkIsAvailable
     Resolve-GdalThidpartyLibs
 
-    Install-Proj -cleanProjBuild $cleanProjBuild -cleanProjIntermediate $cleanProjIntermediate
+    Invoke-BuildTiming 'PROJ' { Install-Proj -cleanProjBuild $cleanProjBuild -cleanProjIntermediate $cleanProjIntermediate }
 
     Reset-GdalSourceBindings
     $env:INCLUDE = Add-EnvVar $env:INCLUDE "$env:SDK_PREFIX\include"
     $env:LIB = Add-EnvVar $env:LIB "$env:SDK_PREFIX\lib"
-    Build-Gdal -cleanGdalBuild $cleanGdalBuild -cleanGdalIntermediate $cleanGdalIntermediate -fetchGdal $fetchGdal
+    Invoke-BuildTiming 'GDAL and SWIG bindings' { Build-Gdal -cleanGdalBuild $cleanGdalBuild -cleanGdalIntermediate $cleanGdalIntermediate -fetchGdal $fetchGdal }
 
     $env:GDAL_VERSION = Get-GdalVersion
-    Build-CsharpBindings -isDebug $preRelease -preRelease $preRelease -packageVersion $buildNumberTail
+    Invoke-BuildTiming 'Collect and package preparation (includes pack)' { Build-CsharpBindings -isDebug $preRelease -preRelease $preRelease -packageVersion $buildNumberTail }
 }
 catch
 {

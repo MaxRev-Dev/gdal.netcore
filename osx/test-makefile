@@ -4,7 +4,8 @@ include ../shared/bundle/base.opt
 
 ifeq ($(APP_RUN),)
 TEST_TARGET=$(TEST_DIR)
-CMD_TYPE=dotnet test
+TEST_RESULTS_DIR ?= $(ROOT_DIR)/build-osx/test-results
+CMD_TYPE=dotnet test --logger "trx;LogFileName=platform.trx" --results-directory "$(TEST_RESULTS_DIR)"
 else
 TEST_TARGET=$(TEST_DIR_APP)
 CMD_TYPE=dotnet run

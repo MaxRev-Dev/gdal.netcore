@@ -42,6 +42,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      - name: Start timing window
+        run: echo "BUILD_TIMING_RUN_START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: NuGet - set credentials
         uses: ./.github/actions/set-credentials
         with:
@@ -119,7 +122,14 @@ jobs:
           image=${{ env.DOCKER_REGISTRY }}/gdal.netcore.builder.${{ matrix.arch }}
           if [ -n "${{ steps.build.outputs.digest }}" ]; then image="$image@${{ steps.build.outputs.digest }}"; else image="$image:latest"; fi
           container=$(docker create "$image")
+          mkdir -p build-unix
+          docker cp "$container:/build/build-unix/.ci-build-times.txt" build-unix/.ci-build-times.txt || true
           '${{ github.workspace }}/ci/extract-container-artifacts.sh' ${{ matrix.arch }} "$container" --formats --package-build --metadata --nuget
+
+      - name: Build summary
+        if: always()
+        continue-on-error: true
+        run: python3 shared/scripts/ci-summary.py summary --title 'Linux build (${{ matrix.arch }})' --times build-unix/.ci-build-times.txt --run-start "${BUILD_TIMING_RUN_START:-0}" >> "$GITHUB_STEP_SUMMARY"
 
       # Compare after extraction: the build container has neither .git nor the
       # committed per-architecture baselines.
@@ -263,11 +273,19 @@ jobs:
 
       - name: Test packages
         run: |
-          docker run --rm \
+          mkdir -p '${{ github.workspace }}/build-unix/test-results'
+          python3 '${{ github.workspace }}/shared/scripts/ci-summary.py' run --times '${{ github.workspace }}/build-unix/.ci-build-times.txt' --component Tests -- docker run --rm \
+            --volume '${{ github.workspace }}/build-unix/test-results:/build/test-results' \
+            --env TEST_RESULTS_DIR=/build/test-results \
             --env BUILD_NUMBER_TAIL=${{ github.run_number }} \
             --env BUILD_ARCH=${{ matrix.arch }} \
             --env PRERELEASE=${{ inputs.is-pre-release }} \
             -t maxrev-dev/gdal.netcore.tester.${{ matrix.arch }}:latest
+
+      - name: Test summary
+        if: always()
+        continue-on-error: true
+        run: python3 '${{ github.workspace }}/shared/scripts/ci-summary.py' summary --title 'Linux tests (${{ matrix.arch }})' --times '${{ github.workspace }}/build-unix/.ci-build-times.txt' --trx '${{ github.workspace }}/build-unix/test-results' >> "$GITHUB_STEP_SUMMARY"
 
   PushPackages-Linux:
     needs: TestPackages-Linux

@@ -138,6 +138,7 @@ ifneq ($(filter $(TARGET_CLEAN),$(TARGETS)),'')
 		$(MAKE) -f gdal-makefile build_$(TARGET_CLEAN) || exit 1; \
 	elif $(MAKE) -f gdal-makefile check_state_$(TARGET_CLEAN) 2>/dev/null; then \
 		echo "$(TARGET_PREFIX) Build is up to date, skipping"; \
+		if [ -n "$$BUILD_TIMING_STATUS_FILE" ]; then printf '%s' 'restored from stamp' > "$$BUILD_TIMING_STATUS_FILE"; fi; \
 	else \
 		echo "$(TARGET_PREFIX) Build state changed, rebuilding"; \
 		$(MAKE) -f gdal-makefile init_$(TARGET_CLEAN) || exit 1; \

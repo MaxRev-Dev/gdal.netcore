@@ -78,7 +78,6 @@ jobs:
             build-osx/vcpkg/installed/
             build-osx/.build-state.json
             build-osx/.build-state-vcpkg-*.txt
-            build-osx/.build-times.txt
           # No restore-keys on purpose: these are outputs linked against a
           # specific dependency set. A prefix fallback would mix them with a
           # different vcpkg baseline - that is how liblzma 5.8.2 artifacts ended
@@ -125,7 +124,7 @@ jobs:
       - name: Fetch VCPKG packages
         run: |
           mkdir -p ${{ github.workspace }}/vcpkg-archives/
-          make -f vcpkg-makefile BUILD_ARCH=${{ matrix.arch }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component 'vcpkg dependencies' -- make -f vcpkg-makefile BUILD_ARCH=${{ matrix.arch }}
 
       - name: Collect VCPKG error artifacts (on failure)
         if: failure()
@@ -147,23 +146,28 @@ jobs:
 
       - name: Compile HDF
         run: |
-          make -f gdal-makefile hdf BUILD_ARCH=${{ matrix.arch }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component HDF -- make -f gdal-makefile hdf BUILD_ARCH=${{ matrix.arch }}
 
       - name: Compile PROJ
         run: |
-          make -f gdal-makefile proj BUILD_ARCH=${{ matrix.arch }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component PROJ -- make -f gdal-makefile proj BUILD_ARCH=${{ matrix.arch }}
 
       - name: Compile GDAL
         run: |
-          make -f gdal-makefile gdal BUILD_ARCH=${{ matrix.arch }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component 'GDAL and SWIG bindings' -- make -f gdal-makefile gdal BUILD_ARCH=${{ matrix.arch }}
 
       - name: Collect deps
         run: |
-          make -f collect-deps-makefile BUILD_ARCH=${{ matrix.arch }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Collect -- make -f collect-deps-makefile BUILD_ARCH=${{ matrix.arch }}
 
       - name: Create packages
         run: |
-          make -f publish-makefile pack BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Pack -- make -f publish-makefile pack BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+
+      - name: Build summary
+        if: always()
+        continue-on-error: true
+        run: python3 ../shared/scripts/ci-summary.py summary --title 'macOS build (${{ matrix.arch }})' --times ../build-osx/.ci-build-times.txt >> "$GITHUB_STEP_SUMMARY"
 
       # Checks what NuGet actually packed (#9): every bundled dylib ships under its
       # unique -maxrev name and is validly signed, and nothing loads an original name
@@ -245,7 +249,12 @@ jobs:
 
       - name: Test packages
         run: |
-          make -f test-makefile BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Tests -- make -f test-makefile BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+
+      - name: Test summary
+        if: always()
+        continue-on-error: true
+        run: python3 ../shared/scripts/ci-summary.py summary --title 'macOS tests (${{ matrix.arch }})' --times ../build-osx/.ci-build-times.txt --trx ../build-osx/test-results >> "$GITHUB_STEP_SUMMARY"
 
   PushPackages-Macos:
     needs: TestPackages-MacOS
