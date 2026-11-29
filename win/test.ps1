@@ -34,7 +34,9 @@ try {
     $env:GDAL_PACKAGE_VERSION = "$env:GDAL_VERSION$versionSep$buildNumber"
     Write-BuildStep "Executing tests for $env:GDAL_PACKAGE_VERSION"
     $essentialOnlyVal = $essentialOnly ? "1" : "0"
+    if (-not $env:TEST_RESULTS_DIR) { $env:TEST_RESULTS_DIR = "$env:BUILD_ROOT\test-results" }
     nmake -f "$PSScriptRoot/test-makefile.vc" $preReleaseArg GDAL_VERSION=$env:GDAL_VERSION PACKAGE_BUILD_NUMBER=$buildNumber ESSENTIAL_ONLY=$essentialOnlyVal
+    if ($LASTEXITCODE -ne 0) { throw "Package tests failed with exit code $LASTEXITCODE" }
 }
 finally {
     Pop-Location -StackName "gdal.netcore|root"

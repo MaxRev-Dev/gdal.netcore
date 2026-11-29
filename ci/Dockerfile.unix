@@ -84,6 +84,7 @@ COPY shared/vcpkg-lock.json /build/shared/vcpkg-lock.json
 COPY shared/GdalCore.opt /build/shared/
 COPY unix/RID.opt /build/unix/RID.opt
 COPY unix/vcpkg-makefile /build/unix/
+COPY shared/scripts/ci-summary.py /build/shared/scripts/ci-summary.py
 
 # Install vcpkg with full repository cache
 RUN  --mount=type=cache,target=/build/ci/cache/vcpkg-archives \
@@ -113,7 +114,7 @@ RUN --mount=type=cache,target=/build/ci/cache/vcpkg-archives \
         done; \
     fi && \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f vcpkg-makefile $(cat /tmp/gdal-netcore-arch) || { /build/ci/vcpkg-error-handler.sh /build/build-unix /build/vcpkg-error-artifacts; exit 1; }
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component 'vcpkg dependencies' -- make -f vcpkg-makefile $(cat /tmp/gdal-netcore-arch) || { /build/ci/vcpkg-error-handler.sh /build/build-unix /build/vcpkg-error-artifacts; exit 1; }
 
 # Stage: Build dependencies (HDF, PROJ)
 FROM vcpkg-packages AS deps-build
@@ -131,13 +132,13 @@ RUN --mount=type=cache,target=/build/build-unix/hdf-source \
 RUN --mount=type=cache,target=/build/build-unix/hdf-source \
     --mount=type=cache,target=/build/build-unix/hdf-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f gdal-makefile hdf $(cat /tmp/gdal-netcore-arch)
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component HDF -- make -f gdal-makefile hdf $(cat /tmp/gdal-netcore-arch)
 
 # Build PROJ with source and cmake cache
 RUN --mount=type=cache,target=/build/build-unix/proj-source \
     --mount=type=cache,target=/build/build-unix/proj-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f gdal-makefile proj $(cat /tmp/gdal-netcore-arch)
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component PROJ -- make -f gdal-makefile proj $(cat /tmp/gdal-netcore-arch)
 
 # Stage: GDAL build
 FROM deps-build AS gdalbuild
@@ -149,12 +150,12 @@ COPY unix /build/unix
 RUN --mount=type=cache,target=/build/build-unix/gdal-source \
     --mount=type=cache,target=/build/build-unix/gdal-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f gdal-makefile gdal DOTNET_VERSION=$DOTNET_VERSION $(cat /tmp/gdal-netcore-arch)
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component 'GDAL and SWIG bindings' -- make -f gdal-makefile gdal DOTNET_VERSION=$DOTNET_VERSION $(cat /tmp/gdal-netcore-arch)
 
 # Stage: Collect dependencies and package
 FROM gdalbuild AS package-stage
 RUN set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f collect-deps-makefile $(cat /tmp/gdal-netcore-arch)
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component Collect -- make -f collect-deps-makefile $(cat /tmp/gdal-netcore-arch)
 
 # Create vcpkg-error-artifacts directory to ensure COPY always succeeds
 RUN mkdir -p /build/vcpkg-error-artifacts
@@ -167,9 +168,10 @@ COPY nuget /build/nuget
 COPY README.md /build/README.md
 RUN --mount=type=cache,target=/build/build-unix/gdal-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    make -f publish-makefile pack $(cat /tmp/gdal-netcore-arch) BUILD_NUMBER_TAIL=$BUILD_NUMBER_TAIL PRERELEASE=$PRERELEASE
+    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component Pack -- make -f publish-makefile pack $(cat /tmp/gdal-netcore-arch) BUILD_NUMBER_TAIL=$BUILD_NUMBER_TAIL PRERELEASE=$PRERELEASE
 
 FROM alpine AS final
+COPY --from=package-stage /build/build-unix/.ci-build-times.txt /build/build-unix/.ci-build-times.txt
 # copy outputs from package stage
 COPY --from=package-stage /build/shared /build/shared
 COPY --from=package-stage /build/package-build/ /build/package-build/

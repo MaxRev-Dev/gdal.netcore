@@ -141,6 +141,7 @@ install_packages: sync_manifest_lock_to_install_root
 	   [ -d '$(VCPKG_ROOT)/installed/$(VCPKG_RID)-dynamic' ] && \
 	   [ "$$(cat '$(VCPKG_STATE_STAMP)')" = "$$current_signature" ]; then \
 		echo "$(TARGET_PREFIX) Cached manifest outputs for $(BUILD_ARCH) are up to date, skipping install."; \
+		if [ -n "$$BUILD_TIMING_STATUS_FILE" ]; then printf '%s' 'restored from stamp' > "$$BUILD_TIMING_STATUS_FILE"; fi; \
 		$(MAKE) -f vcpkg-makefile sync_manifest_lock_from_install_root; \
 		exit 0; \
 	fi; \

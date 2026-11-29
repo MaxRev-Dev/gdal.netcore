@@ -1,3 +1,20 @@
+function Invoke-BuildTiming {
+    param([string] $Component, [scriptblock] $Action)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $env:BUILD_TIMING_STATE = 'executed'
+    try { & $Action }
+    catch { $env:BUILD_TIMING_STATE = 'failed'; throw }
+    finally {
+        $watch.Stop()
+        try {
+            New-Item -ItemType Directory -Force -Path $env:BUILD_ROOT | Out-Null
+            $duration = $watch.Elapsed.TotalSeconds.ToString('F1', [cultureinfo]::InvariantCulture)
+            Add-Content -Encoding utf8 -Path "$env:BUILD_ROOT\.ci-build-times.txt" -Value "$Component`t$duration`t$env:BUILD_TIMING_STATE`t$started"
+        } catch { Write-Warning "Could not record timing: $_" }
+    }
+}
+
 function exec {
     param ( [ScriptBlock] $ScriptBlock )
     & $ScriptBlock 2>&1 | ForEach-Object -Process { "$_" }

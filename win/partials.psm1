@@ -126,6 +126,7 @@ function Test-WindowsBuildReuse {
     $signature = Get-WindowsBuildSignature -Component $Component
     if (Test-BuildStateStamp -Component $Component -Signature $signature -RequiredPaths $RequiredPaths) {
         Write-BuildStep $Message
+        $env:BUILD_TIMING_STATE = 'restored from stamp'
         return $true
     }
 
@@ -670,11 +671,13 @@ function Build-CsharpBindings {
     Build-GenerateProjectFiles -packageVersion $packageVersion -preRelease $preRelease
 
     Set-Location $PSScriptRoot
-    if ($isDebug) {
-        exec { & nmake -f publish-makefile.vc pack-dev DEBUG=1 PACKAGE_BUILD_NUMBER=$packageVersion }
-    }
-    else {
-        exec { & nmake -f publish-makefile.vc pack PACKAGE_BUILD_NUMBER=$packageVersion }
+    Invoke-BuildTiming 'Pack' {
+        if ($isDebug) {
+            exec { & nmake -f publish-makefile.vc pack-dev DEBUG=1 PACKAGE_BUILD_NUMBER=$packageVersion }
+        }
+        else {
+            exec { & nmake -f publish-makefile.vc pack PACKAGE_BUILD_NUMBER=$packageVersion }
+        }
     }
 }
 
