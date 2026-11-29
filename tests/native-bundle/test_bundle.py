@@ -48,5 +48,41 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(manifest['linkNames'], {'gdal': 'libgdal.so.38', 'proj': 'libproj-maxrev.so.25'})
             self.assertEqual(manifest['files'], {name: hashlib.sha256(value).hexdigest() for name, value in sorted(files.items())})
 
+    @unittest.skipIf(os.name == 'nt', 'fixture tools use POSIX executables')
+    def test_windows_import_library_uses_original_exports_and_renamed_dll(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path, data in [('gdal/include/gdal.h', b'gdal'), ('proj/include/proj.h', b'proj'),
+                               ('gdal/lib/gdal.lib', b'import'), ('proj/bin/proj_9.dll', b'original')]:
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+            packages = root / 'packages'
+            packages.mkdir()
+            with zipfile.ZipFile(packages / 'runtime.nupkg', 'w') as package:
+                package.writestr('runtime.nuspec', '<package><metadata><id>MaxRev.Gdal.WindowsRuntime.Minimal</id><version>3.13.3-dev.123</version></metadata></package>')
+                package.writestr('runtimes/win-x64/native/gdal.dll', b'gdal')
+                package.writestr('runtimes/win-x64/native/proj_9-maxrev.dll', b'renamed')
+                package.writestr('runtimes/win-x64/native/maxrev.gdal.core.libshared/proj.db', b'db')
+            with zipfile.ZipFile(packages / 'core.nupkg', 'w') as package:
+                package.writestr('core.nuspec', '<package><metadata><id>MaxRev.Gdal.Core</id><version>3.13.3-dev.123</version></metadata></package>')
+                package.writestr('runtimes/any/native/gdal-data/data.csv', b'data')
+            formats = root / 'formats'
+            formats.mkdir()
+            (formats / 'gdal-formats-win.txt').write_text('GTiff\n')
+            tools = root / 'tools'
+            tools.mkdir()
+            dumpbin = tools / 'dumpbin'
+            dumpbin.write_text(f'#!{sys.executable}\nimport pathlib,sys\nassert pathlib.Path(sys.argv[-1]).read_bytes() == b"original"\nprint("   1    0 00001000 proj_info")\n')
+            lib = tools / 'lib'
+            lib.write_text(f'#!{sys.executable}\nimport pathlib,sys\ndefinition = pathlib.Path(next(x[5:] for x in sys.argv if x.startswith("/def:"))).read_text()\nassert "LIBRARY proj_9-maxrev.dll" in definition and "proj_info" in definition\npathlib.Path(next(x[5:] for x in sys.argv if x.startswith("/out:"))).write_bytes(b"import")\n')
+            dumpbin.chmod(0o755)
+            lib.chmod(0o755)
+            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
+            result = subprocess.run([sys.executable, str(SCRIPT), '--rid', 'win-x64', '--packages', str(packages), '--gdal-prefix', str(root / 'gdal'), '--proj-prefix', str(root / 'proj'), '--formats', str(formats), '--commit', 'a' * 40, '--output', str(root / 'out')], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with tarfile.open(root / 'out/gdal-native-3.13.3-dev.123-win-x64.tar.gz') as tar:
+                self.assertEqual(tar.extractfile('lib/proj.lib').read(), b'import')
+
 if __name__ == '__main__':
     unittest.main()

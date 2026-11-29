@@ -89,7 +89,17 @@ def make_bundle(args):
             proj_dlls = list(lib.glob('proj*-maxrev.dll'))
             if len(proj_dlls) != 1:
                 raise ValueError(f'Expected one renamed PROJ DLL, found {proj_dlls}')
-            exports = subprocess.check_output(['dumpbin', '/exports', str(proj_dlls[0])], text=True)
+            # The NuGet copy has its PE names rewritten; dumpbin can reject its
+            # relocated export-name RVA. Exported symbols come from the original
+            # installed DLL, while the generated import library targets the copy.
+            original = args.proj_prefix / 'bin' / proj_dlls[0].name.replace('-maxrev.dll', '.dll')
+            if not original.is_file():
+                raise ValueError(f'Original PROJ DLL missing: {original}')
+            result = subprocess.run(['dumpbin', '/exports', str(original)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if result.returncode:
+                raise RuntimeError(f'dumpbin failed ({result.returncode}):\n{result.stdout}')
+            exports = result.stdout
             symbols = re.findall(r'^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)', exports, re.M)
             if not symbols:
                 raise ValueError('No PROJ DLL exports found')
