@@ -542,6 +542,9 @@ function Build-Gdal {
         -DARCHIVE_LIBRARY="$env:VCPKG_INSTALLED\lib\archive.lib" `
         -DGDAL_USE_EXPRTK=ON `
         -DExprTk_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
+        -DGDAL_USE_MUPARSER=ON `
+        -DMUPARSER_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
+        -DMUPARSER_LIBRARY="$env:VCPKG_INSTALLED\lib\muparser.lib" `
         -DGDAL_USE_AVIF=ON `
         -DAVIF_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DAVIF_LIBRARY="$env:VCPKG_INSTALLED\lib\avif.lib" `

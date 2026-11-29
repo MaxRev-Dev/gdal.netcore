@@ -119,7 +119,8 @@
             "lzma"
           ]
         },
-        "exprtk"
+        "exprtk",
+        "muparser"
       ]
     },
     "osx-static-tools": {
@@ -239,7 +240,8 @@
             "lzma"
           ]
         },
-        "exprtk"
+        "exprtk",
+        "muparser"
       ]
     },
     "windows-dynamic": {
@@ -330,7 +332,8 @@
             "lzma"
           ]
         },
-        "exprtk"
+        "exprtk",
+        "muparser"
       ]
     }
   }
