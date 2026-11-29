@@ -537,6 +537,11 @@ function Build-Gdal {
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF `
         -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF `
         -DGDAL_USE_OPENEXR=OFF `
+        -DGDAL_USE_ARCHIVE=ON `
+        -DARCHIVE_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
+        -DARCHIVE_LIBRARY="$env:VCPKG_INSTALLED\lib\archive.lib" `
+        -DGDAL_USE_EXPRTK=ON `
+        -DExprTk_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DGDAL_USE_AVIF=ON `
         -DAVIF_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DAVIF_LIBRARY="$env:VCPKG_INSTALLED\lib\avif.lib" `

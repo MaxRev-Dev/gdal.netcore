@@ -111,7 +111,15 @@
         {
           "name": "libheif",
           "default-features": false
-        }
+        },
+        {
+          "name": "libarchive",
+          "default-features": false,
+          "features": [
+            "lzma"
+          ]
+        },
+        "exprtk"
       ]
     },
     "osx-static-tools": {
@@ -223,7 +231,15 @@
         {
           "name": "libheif",
           "default-features": false
-        }
+        },
+        {
+          "name": "libarchive",
+          "default-features": false,
+          "features": [
+            "lzma"
+          ]
+        },
+        "exprtk"
       ]
     },
     "windows-dynamic": {
@@ -306,7 +322,15 @@
         {
           "name": "libheif",
           "default-features": false
-        }
+        },
+        {
+          "name": "libarchive",
+          "default-features": false,
+          "features": [
+            "lzma"
+          ]
+        },
+        "exprtk"
       ]
     }
   }
