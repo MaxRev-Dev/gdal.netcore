@@ -32,7 +32,16 @@ function Set-GdalVariables {
     $env:ARCHITECTURE = "amd64"
     $env:WIN64_ARG = "WIN64=YES"
     $env:CMAKE_ARCHITECTURE = "x64"
-    $env:CMAKE_PARALLEL_JOBS = 4
+    if (-not $env:CMAKE_PARALLEL_JOBS) {
+        $env:CMAKE_PARALLEL_JOBS = [Math]::Max(1, [Environment]::ProcessorCount)
+    }
+    $parallelJobs = 0
+    if (-not [int]::TryParse($env:CMAKE_PARALLEL_JOBS, [ref]$parallelJobs) -or $parallelJobs -lt 1) {
+        throw "CMAKE_PARALLEL_JOBS must be a positive integer."
+    }
+    if (-not $env:VCPKG_MAX_CONCURRENCY) {
+        $env:VCPKG_MAX_CONCURRENCY = $env:CMAKE_PARALLEL_JOBS
+    }
 
     $env:GitBash = "C:\Program Files\Git\bin\bash.exe"
     $env:BUILD_ROOT = (Get-ForceResolvePath "$PSScriptRoot\..\build-win")
