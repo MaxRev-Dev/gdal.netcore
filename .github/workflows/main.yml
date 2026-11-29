@@ -35,6 +35,9 @@ jobs:
         with:
             ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+      - name: Test native bundle builder
+        run: python3 -m unittest discover -s tests/native-bundle -v
+
       - name: Set env for the reusable workflows
         id: set
         run: |
@@ -307,6 +310,22 @@ jobs:
           '
           sha256sum gdal-native-*.tar.gz > SHA256SUMS
           version=$(cat version.txt)
-          gh release create "native-v$version" gdal-native-*.tar.gz SHA256SUMS \
-            --target "${{ github.sha }}" --title "Native bundles $version" \
-            --notes "Native GDAL and PROJ bundles for $version."
+          tag="native-v$version"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>"$RUNNER_TEMP/tag-error"; then
+            commit=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            if [ "$commit" != "$GITHUB_SHA" ]; then
+              echo "Existing $tag points to $commit, not $GITHUB_SHA" >&2
+              exit 1
+            fi
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/tag-error"; then
+            cat "$RUNNER_TEMP/tag-error" >&2
+            exit 1
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Native bundles $version" \
+              --notes "Native GDAL and PROJ bundles for $version." --latest=false
+          fi
+          # Re-resolve after creation to catch a concurrently created tag.
+          commit=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+          test "$commit" = "$GITHUB_SHA"
+          gh release upload "$tag" gdal-native-*.tar.gz SHA256SUMS --clobber

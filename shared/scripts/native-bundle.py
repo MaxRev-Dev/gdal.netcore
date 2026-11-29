@@ -74,6 +74,13 @@ def make_bundle(args):
                 if path.is_file():
                     copy_bytes(bundle, 'include/' + path.relative_to(include).as_posix(), path.read_bytes())
         lib = bundle / 'lib'
+        if os_name == 'osx':
+            # Consumers may live outside lib/. Make their direct references
+            # resolve through their own rpath; existing @loader_path references
+            # between bundled libraries continue to resolve inside lib/.
+            for dylib in sorted(lib.glob('*.dylib')):
+                subprocess.run(['install_name_tool', '-id', '@rpath/' + dylib.name, str(dylib)], check=True)
+                subprocess.run(['codesign', '--force', '--sign', '-', str(dylib)], check=True)
         if os_name == 'win':
             gdal_libs = list((args.gdal_prefix / 'lib').glob('*gdal*.lib'))
             if len(gdal_libs) != 1:

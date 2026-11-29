@@ -66,3 +66,7 @@ neighbors. Applications must arrange for their platform loader to find `lib/`
 (for example, an executable rpath on Unix/macOS or `PATH` on Windows). The
 bundles retain the existing system-library requirements of the NuGet runtimes;
 on Linux the recorded glibc floor applies.
+
+The macOS bundle changes the install IDs of its copied dylibs to `@rpath/<file>`
+and re-signs those copies, so a consumer outside `lib/` can link to them. The
+NuGet package and the dependency references between its libraries are unchanged.
