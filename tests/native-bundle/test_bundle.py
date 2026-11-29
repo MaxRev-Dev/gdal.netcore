@@ -11,8 +11,36 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'shared/scripts/native-bundle.py'
+CONTRACT = ROOT / 'shared/scripts/test-native-bundle.py'
 
 class BundleTest(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'fixture tools use POSIX executables')
+    def test_linux_contract_accepts_the_arm64_system_dynamic_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools = root / 'tools'
+            tools.mkdir()
+            cc = tools / 'cc'
+            cc.write_text(f'#!{sys.executable}\nimport pathlib,sys\np = pathlib.Path(sys.argv[sys.argv.index("-o") + 1]); p.write_text("#!/bin/sh\\nexit 0\\n"); p.chmod(0o755)\n')
+            readelf = tools / 'readelf'
+            readelf.write_text(f'#!{sys.executable}\nfor name in ["libgdal.so.39", "libproj-maxrev.so.25", "libc.so.6", "ld-linux-aarch64.so.1"]: print(" (NEEDED) Shared library: [" + name + "]")\n')
+            cc.chmod(0o755)
+            readelf.chmod(0o755)
+            payload = {'lib/libgdal.so.39': b'gdal', 'lib/libproj-maxrev.so.25': b'proj'}
+            manifest = {'rid': 'linux-arm64', 'gdalVersion': '3.13.3', 'projVersion': '9.9.0',
+                        'linkNames': {'gdal': 'libgdal.so.39', 'proj': 'libproj-maxrev.so.25'},
+                        'files': {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()}}
+            archive = root / 'bundle.tar.gz'
+            import io
+            with tarfile.open(archive, 'w:gz') as tar:
+                for name, data in {**payload, 'manifest.json': json.dumps(manifest).encode()}.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+            env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
+            result = subprocess.run([sys.executable, str(CONTRACT), str(archive)], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_archive_uses_package_payload_and_hashes_all_payload_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

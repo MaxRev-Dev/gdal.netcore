@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory() as tmp:
             dependencies = re.findall(r'\(NEEDED\).*?\[(.*?)\]', output)
             expected = {manifest['linkNames'][key] for key in ('gdal', 'proj')}
             system = {'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2',
-                      'librt.so.1', 'libgcc_s.so.1', 'libstdc++.so.6', 'libresolv.so.2'}
+                      'librt.so.1', 'libgcc_s.so.1', 'libstdc++.so.6', 'libresolv.so.2',
+                      'ld-linux-aarch64.so.1', 'ld-linux-x86-64.so.2'}
             if any(name not in system and not (lib / name).is_file() for name in dependencies):
                 raise ValueError(f'Unresolved bundle dependency in {dependencies}')
         if not expected.issubset(dependencies):
