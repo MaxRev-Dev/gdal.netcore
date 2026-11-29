@@ -169,6 +169,21 @@ jobs:
         continue-on-error: true
         run: python3 ../shared/scripts/ci-summary.py summary --title 'macOS build (${{ matrix.arch }})' --times ../build-osx/.ci-build-times.txt >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Assemble and test native bundle
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 shared/scripts/native-bundle.py --rid osx-${{ matrix.arch }} --packages nuget \
+            --gdal-prefix build-osx/gdal-build --proj-prefix build-osx/proj-build \
+            --formats tests/gdal-formats --commit '${{ github.sha }}' --output native-bundles
+          python3 shared/scripts/test-native-bundle.py native-bundles/*.tar.gz
+
+      - name: Store native bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-bundle-osx-${{ matrix.arch }}
+          path: native-bundles/*.tar.gz
+          if-no-files-found: error
+
       # Checks what NuGet actually packed (#9): every bundled dylib ships under its
       # unique -maxrev name and is validly signed, and nothing loads an original name
       # or a library outside the package and /usr/lib, /System/Library. The runtime

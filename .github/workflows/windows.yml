@@ -139,6 +139,26 @@ jobs:
         shell: pwsh
         run: python ../shared/scripts/ci-summary.py summary --title 'Windows build (x64)' --times ../build-win/.ci-build-times.txt >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Assemble and test native bundle
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: |
+          Import-Module ./win/functions.psm1 -Force
+          $env:CMAKE_ARCHITECTURE = 'x64'
+          Get-VisualStudioVars
+          python shared/scripts/native-bundle.py --rid win-x64 --packages nuget --gdal-prefix build-win/gdal-build --proj-prefix build-win/proj-build --formats tests/gdal-formats/formats-win --commit '${{ github.sha }}' --output native-bundles
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = (Get-ChildItem native-bundles/*.tar.gz).FullName
+          python shared/scripts/test-native-bundle.py $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Store native bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-bundle-win-x64
+          path: native-bundles/*.tar.gz
+          if-no-files-found: error
+
       - name: Store metadata as artifact
         uses: actions/upload-artifact@v7.0.2
         with:

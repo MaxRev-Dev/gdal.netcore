@@ -77,6 +77,14 @@ jobs:
             type=ref,event=pr
             latest
 
+      # The published final stage omits installed headers. Add just those files
+      # from the already-built package stage without rebuilding GDAL or shipping
+      # the large intermediate build tree in the builder image.
+      - name: Prepare native bundle image stage
+        run: |
+          cp ci/Dockerfile.unix "$RUNNER_TEMP/Dockerfile.native"
+          printf '\nFROM final AS native-bundle-outputs\nCOPY --from=package-stage /build/build-unix/gdal-build/include /build/native-inputs/gdal/include\nCOPY --from=package-stage /build/build-unix/proj-build/include /build/native-inputs/proj/include\n' >> "$RUNNER_TEMP/Dockerfile.native"
+
       - name: Build and push on GH runner
         id: build
         uses: docker/build-push-action@v7
@@ -84,7 +92,7 @@ jobs:
         with:
           push: true
           context: ${{ github.workspace }}
-          file: ci/Dockerfile.unix
+          file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
           build-args: |
             BUILD_NUMBER_TAIL=${{ github.run_number }}
@@ -103,7 +111,7 @@ jobs:
           push: false
           tags: ${{ env.DOCKER_REGISTRY }}/gdal.netcore.builder.${{ matrix.arch }}:latest
           context: .
-          file: ci/Dockerfile.unix
+          file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
           build-args: |
             BUILD_NUMBER_TAIL=${{ github.run_number }}
@@ -124,12 +132,35 @@ jobs:
           container=$(docker create "$image")
           mkdir -p build-unix
           docker cp "$container:/build/build-unix/.ci-build-times.txt" build-unix/.ci-build-times.txt || true
+          mkdir -p native-inputs/gdal native-inputs/proj
+          docker cp "$container:/build/native-inputs/gdal/include" native-inputs/gdal/
+          docker cp "$container:/build/native-inputs/proj/include" native-inputs/proj/
           '${{ github.workspace }}/ci/extract-container-artifacts.sh' ${{ matrix.arch }} "$container" --formats --package-build --metadata --nuget
 
       - name: Build summary
         if: always()
         continue-on-error: true
         run: python3 shared/scripts/ci-summary.py summary --title 'Linux build (${{ matrix.arch }})' --times build-unix/.ci-build-times.txt --run-start "${BUILD_TIMING_RUN_START:-0}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Assemble native bundle
+        run: |
+          python3 shared/scripts/native-bundle.py --rid linux-${{ matrix.arch }} --packages nuget \
+            --gdal-prefix native-inputs/gdal --proj-prefix native-inputs/proj \
+            --formats tests/gdal-formats --commit '${{ github.sha }}' --output native-bundles
+
+      - name: Test native bundle on Ubuntu 22.04
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/work:ro" ubuntu:22.04 bash -ec '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential python3
+            python3 /work/shared/scripts/test-native-bundle.py /work/native-bundles/*.tar.gz
+          '
+
+      - name: Store native bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-bundle-linux-${{ matrix.arch }}
+          path: native-bundles/*.tar.gz
+          if-no-files-found: error
 
       # Compare after extraction: the build container has neither .git nor the
       # committed per-architecture baselines.
