@@ -9,6 +9,8 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+sys.stdout.reconfigure(encoding='utf-8')
+
 
 def record(args):
     start = time.time()
@@ -63,7 +65,8 @@ def summary(args):
                 if counters is None:
                     raise ValueError('missing counters')
                 a = counters.attrib
-                print(f"**{file.name}** — Passed: {a.get('passed', '0')}, Failed: {a.get('failed', '0')}, Skipped: {a.get('notExecuted', '0')}\n")
+                skipped = int(a.get('total', '0')) - int(a.get('executed', a.get('total', '0')))
+                print(f"**{file.name}** - Passed: {a.get('passed', '0')}, Failed: {a.get('failed', '0')}, Skipped: {skipped}\n")
                 for node in root.iter():
                     if node.tag.endswith('UnitTestResult') and node.get('outcome', '').lower() in ('failed', 'error', 'timeout', 'aborted'):
                         name = node.get('testName', '(unnamed test)').replace('\n', ' ').replace('|', '\\|')

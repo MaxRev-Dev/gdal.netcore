@@ -16,6 +16,7 @@ Push-Location -StackName "gdal.netcore|root"
 
 $existingVariables = Get-Variable
 try { 
+    $ErrorActionPreference = 'Stop'
     Set-GdalVariables
 
     Install-PwshModuleRequirements

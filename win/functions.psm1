@@ -18,7 +18,7 @@ function Invoke-BuildTiming {
 function exec {
     param ( [ScriptBlock] $ScriptBlock )
     & $ScriptBlock 2>&1 | ForEach-Object -Process { "$_" }
-    if ($LastExitCode -ne 0) { exit $LastExitCode }
+    if ($LastExitCode -ne 0) { $env:BUILD_TIMING_STATE = 'failed'; exit $LastExitCode }
 }
 
 function Write-BuildInfo {

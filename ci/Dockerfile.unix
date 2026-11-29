@@ -84,7 +84,6 @@ COPY shared/vcpkg-lock.json /build/shared/vcpkg-lock.json
 COPY shared/GdalCore.opt /build/shared/
 COPY unix/RID.opt /build/unix/RID.opt
 COPY unix/vcpkg-makefile /build/unix/
-COPY shared/scripts/ci-summary.py /build/shared/scripts/ci-summary.py
 
 # Install vcpkg with full repository cache
 RUN  --mount=type=cache,target=/build/ci/cache/vcpkg-archives \
@@ -114,7 +113,10 @@ RUN --mount=type=cache,target=/build/ci/cache/vcpkg-archives \
         done; \
     fi && \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component 'vcpkg dependencies' -- make -f vcpkg-makefile $(cat /tmp/gdal-netcore-arch) || { /build/ci/vcpkg-error-handler.sh /build/build-unix /build/vcpkg-error-artifacts; exit 1; }
+    start=$(date +%s); status=0; make -f vcpkg-makefile $(cat /tmp/gdal-netcore-arch) || status=$?; \
+    end=$(date +%s); mkdir -p /build/build-unix; \
+    printf 'vcpkg dependencies\t%s\t%s\t%s\n' "$((end-start))" "$([ "$status" -eq 0 ] && echo executed || echo failed)" "$start" >> /build/build-unix/.ci-build-times.txt || true; \
+    if [ "$status" -ne 0 ]; then /build/ci/vcpkg-error-handler.sh /build/build-unix /build/vcpkg-error-artifacts; exit "$status"; fi
 
 # Stage: Build dependencies (HDF, PROJ)
 FROM vcpkg-packages AS deps-build
@@ -132,13 +134,15 @@ RUN --mount=type=cache,target=/build/build-unix/hdf-source \
 RUN --mount=type=cache,target=/build/build-unix/hdf-source \
     --mount=type=cache,target=/build/build-unix/hdf-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component HDF -- make -f gdal-makefile hdf $(cat /tmp/gdal-netcore-arch)
+    start=$(date +%s); status=0; make -f gdal-makefile hdf $(cat /tmp/gdal-netcore-arch) || status=$?; \
+    end=$(date +%s); printf 'HDF\t%s\t%s\t%s\n' "$((end-start))" "$([ "$status" -eq 0 ] && echo executed || echo failed)" "$start" >> /build/build-unix/.ci-build-times.txt || true; exit "$status"
 
 # Build PROJ with source and cmake cache
 RUN --mount=type=cache,target=/build/build-unix/proj-source \
     --mount=type=cache,target=/build/build-unix/proj-cmake-temp \
     set -a && . /tmp/gdal-netcore-env && set +a; \
-    python3 /build/shared/scripts/ci-summary.py run --times /build/build-unix/.ci-build-times.txt --component PROJ -- make -f gdal-makefile proj $(cat /tmp/gdal-netcore-arch)
+    start=$(date +%s); status=0; make -f gdal-makefile proj $(cat /tmp/gdal-netcore-arch) || status=$?; \
+    end=$(date +%s); printf 'PROJ\t%s\t%s\t%s\n' "$((end-start))" "$([ "$status" -eq 0 ] && echo executed || echo failed)" "$start" >> /build/build-unix/.ci-build-times.txt || true; exit "$status"
 
 # Stage: GDAL build
 FROM deps-build AS gdalbuild
