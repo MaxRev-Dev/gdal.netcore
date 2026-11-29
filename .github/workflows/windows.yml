@@ -139,6 +139,24 @@ jobs:
         shell: pwsh
         run: python ../shared/scripts/ci-summary.py summary --title 'Windows build (x64)' --times ../build-win/.ci-build-times.txt >> $env:GITHUB_STEP_SUMMARY
 
+      - name: Assemble and test native bundle
+        shell: cmd
+        working-directory: ${{ github.workspace }}
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          python shared\scripts\native-bundle.py --rid win-x64 --packages nuget --gdal-prefix build-win\gdal-build --proj-prefix build-win\proj-build --formats tests\gdal-formats\formats-win --commit "${{ github.sha }}" --output native-bundles
+          if errorlevel 1 exit /b 1
+          for %%f in (native-bundles\*.tar.gz) do python shared\scripts\test-native-bundle.py "%%f"
+          if errorlevel 1 exit /b 1
+
+      - name: Store native bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-bundle-win-x64
+          path: native-bundles/*.tar.gz
+          if-no-files-found: error
+
       - name: Store metadata as artifact
         uses: actions/upload-artifact@v7.0.2
         with:
