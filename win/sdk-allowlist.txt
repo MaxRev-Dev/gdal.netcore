@@ -3,7 +3,6 @@
 # Runtime names cross-checked against the shipped win-x64 native DLL inventory.
 # libkml and libgeotiff are linked statically: no shipped DLL to allow here.
 libxml2.dll
-xerces-c_3_2.dll
 spatialite.dll
 freexl.dll
 hdf.dll

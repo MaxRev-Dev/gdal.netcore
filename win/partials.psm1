@@ -437,6 +437,11 @@ function Build-Gdal {
     # check after Get-CollectDeps is what catches "found the SDK copy instead".
     $env:PG_ROOT_ARG = "-DPostgreSQL_ROOT=$env:VCPKG_INSTALLED"
 
+    # Pin both headers and import library to vcpkg so CMake cannot mix them
+    # with the older Xerces installation in the GisInternals SDK.
+    $env:XERCES_INCLUDE_ARG = "-DXercesC_INCLUDE_DIR:PATH=$env:VCPKG_INSTALLED\include"
+    $env:XERCES_LIBRARY_ARG = "-DXercesC_LIBRARY:FILEPATH=$env:VCPKG_INSTALLED\lib\xerces-c_3.lib"
+
     # HDF5, netCDF-C and CFITSIO must resolve from vcpkg, not from the GisInternals
     # SDK (see issue #246). HDF4 (hdf.dll, mfhdf.dll, xdr.dll) intentionally stays
     # from the SDK - it has no vcpkg port.
@@ -543,6 +548,9 @@ function Build-Gdal {
         $env:Poppler_INCLUDE_DIR $env:Poppler_LIBRARY `
         $env:PG_ROOT_ARG `
         -DGDAL_USE_POSTGRESQL=ON `
+        $env:XERCES_INCLUDE_ARG `
+        $env:XERCES_LIBRARY_ARG `
+        -DGDAL_USE_XERCESC=ON `
         $env:HDF5_ROOT_ARG `
         $env:HDF5_C_INCLUDE_ARG `
         $env:HDF5_CXX_INCLUDE_ARG `
@@ -561,17 +569,17 @@ function Build-Gdal {
         -DBUILD_JAVA_BINDINGS=OFF `
         -DBUILD_PYTHON_BINDINGS=OFF
 
-    # Fail early if cmake resolved any HDF5, netCDF or CFITSIO path from the SDK
-    # instead of vcpkg (#246). Catches mixed-ABI configurations that the DLL
+    # Fail early if CMake resolved any HDF5, netCDF, CFITSIO or Xerces path from
+    # the SDK instead of vcpkg. Catches mixed-ABI configurations that the DLL
     # assertions alone cannot detect (e.g. SDK headers with vcpkg libraries).
     $cacheFile = "$env:GdalCmakeBuild\CMakeCache.txt"
-    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO).*=.*$([regex]::Escape($env:SDK))" |
+    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC).*=.*$([regex]::Escape($env:SDK))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved an HDF5/netCDF/CFITSIO path from the SDK (see #246)."
+        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces path from the SDK."
     }
-    Write-BuildStep "Verified HDF5/netCDF/CFITSIO cache entries point to vcpkg"
+    Write-BuildStep "Verified HDF5/netCDF/CFITSIO/Xerces cache entries point to vcpkg"
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
@@ -641,6 +649,15 @@ function Build-CsharpBindings {
         throw "Packaged libpq.dll is not the vcpkg build. Expected a copy of $vcpkgPq (see #241)."
     }
     Write-BuildStep "Verified packaged libpq.dll comes from vcpkg"
+
+    # Require the runtime imported by GDAL to be the vcpkg build.
+    $vcpkgXerces = "$env:VCPKG_INSTALLED\bin\xerces-c_3_3.dll"
+    $packagedXerces = Join-Path "$outputPath" "xerces-c_3_3.dll"
+    if (-not (Test-Path $vcpkgXerces) -or -not (Test-Path $packagedXerces) -or
+        (Get-FileHash $packagedXerces).Hash -ne (Get-FileHash $vcpkgXerces).Hash) {
+        throw "Packaged xerces-c_3_3.dll is not the vcpkg build. Expected a copy of $vcpkgXerces."
+    }
+    Write-BuildStep "Verified packaged xerces-c_3_3.dll comes from vcpkg"
 
     # Same guard for HDF5, netCDF and CFITSIO (#246). Copy-DependentDLLs falls back
     # to SDK_PREFIX\bin, which still carries the old SDK builds.
