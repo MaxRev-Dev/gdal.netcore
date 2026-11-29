@@ -260,6 +260,8 @@ The native dependency definition is shared across platforms through the manifest
 
 Unix, macOS, and Windows build wrappers all consume that same manifest authority instead of keeping separate package lists per platform. That keeps driver selection and dependency versions aligned between local builds and CI.
 
+The runtime builds enable GDAL’s `/vsi7z/` and `/vsirar/` archive handlers and VRT expression pixel functions with the default muparser dialect or the optional `exprtk` dialect. Libarchive is built with LZMA support and without its optional cryptography backend, so encrypted archives may not be readable.
+
 To view the complete list of drivers, see: [tests/gdal-formats/supported_drivers.md](tests/gdal-formats/supported_drivers.md).
 
 
