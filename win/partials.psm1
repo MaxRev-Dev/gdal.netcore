@@ -559,17 +559,17 @@ function Build-Gdal {
         -DBUILD_JAVA_BINDINGS=OFF `
         -DBUILD_PYTHON_BINDINGS=OFF
 
-    # Fail early if cmake resolved any HDF5, netCDF or CFITSIO path from the SDK
-    # instead of vcpkg (#246). Catches mixed-ABI configurations that the DLL
+    # Fail early if CMake resolved any HDF5, netCDF, CFITSIO or Xerces path from
+    # the SDK instead of vcpkg. Catches mixed-ABI configurations that the DLL
     # assertions alone cannot detect (e.g. SDK headers with vcpkg libraries).
     $cacheFile = "$env:GdalCmakeBuild\CMakeCache.txt"
-    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO).*=.*$([regex]::Escape($env:SDK))" |
+    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC).*=.*$([regex]::Escape($env:SDK))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved an HDF5/netCDF/CFITSIO path from the SDK (see #246)."
+        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces path from the SDK."
     }
-    Write-BuildStep "Verified HDF5/netCDF/CFITSIO cache entries point to vcpkg"
+    Write-BuildStep "Verified HDF5/netCDF/CFITSIO/Xerces cache entries point to vcpkg"
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
