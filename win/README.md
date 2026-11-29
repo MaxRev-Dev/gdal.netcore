@@ -54,6 +54,8 @@ Possible options:
    ```
 This will install all required VCPKG packages and tools, build GDAL and PROJ, and build runtime and core packages.
 
+Native builds default to the logical processor count. Set the `CMAKE_PARALLEL_JOBS` environment variable to a positive integer before running `install.ps1` to override it. Vcpkg uses the same count unless `VCPKG_MAX_CONCURRENCY` is already set separately.
+
 On CI, cache-warm runs restore the VCPKG archive cache separately from the Windows build-output cache. When the manifest/build inputs match, the build-state stamps allow the workflow to reuse cached VCPKG, PROJ, and GDAL outputs instead of recompiling them from scratch.
 
 #### GisInternals SDK mirror

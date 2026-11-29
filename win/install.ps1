@@ -28,6 +28,7 @@ try {
 
 
     Set-GdalVariables
+    Write-BuildInfo "Parallel build jobs: CMake=$env:CMAKE_PARALLEL_JOBS, vcpkg=$env:VCPKG_MAX_CONCURRENCY"
 
     Get-7ZipInstallation
     
