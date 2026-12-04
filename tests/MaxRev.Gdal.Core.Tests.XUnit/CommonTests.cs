@@ -22,6 +22,23 @@ namespace GdalCore_XUnit
             GdalBase.ConfigureAll();
         }
 
+        [Fact]
+        public void Windows_VsiCurlHttps_UsesSystemCertificateStore()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                _outputHelper.WriteLine("Skipped: Windows-only check");
+                return;
+            }
+
+            using var dataset = Gdal.Open("/vsicurl/https://cdn.proj.org/us_noaa_uthpgn.tif", Access.GA_ReadOnly);
+
+            Assert.NotNull(dataset);
+            Assert.Equal(33, dataset.RasterXSize);
+            Assert.Equal(29, dataset.RasterYSize);
+            Assert.Equal(2, dataset.RasterCount);
+        }
+
         [Theory]
         [MemberData(nameof(RasterDriversInCurrentVersion), DisableDiscoveryEnumeration = true)]
         public void AllRasterDriversAvailable(string driver)
