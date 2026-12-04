@@ -264,7 +264,7 @@
           "name": "curl",
           "features": [
             "tool",
-            "schannel"
+            "ssl"
           ]
         },
         "openssl",
