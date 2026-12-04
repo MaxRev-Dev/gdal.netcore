@@ -264,9 +264,10 @@
           "name": "curl",
           "features": [
             "tool",
-            "openssl"
+            "schannel"
           ]
         },
+        "openssl",
         {
           "name": "poppler",
           "features": [
