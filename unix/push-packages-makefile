@@ -10,10 +10,20 @@ ifneq ($(INCLUDE_CORE),)
 TARGETS+=$(wildcard $(NUGET_DIR)/MaxRev.Gdal.Core.*.nupkg)
 endif
 
+# Native packages are large; nuget.org can take longer than the default 300 s
+# to accept them, and it only answers "already exists" after the full upload.
+PUSH_TIMEOUT ?= 1800
+
 all: $(TARGETS)
 .PHONY: force
 $(TARGETS): force
 	@echo "Publishing package $@"
-	dotnet nuget push $@ -s nuget.org -k $(API_KEY_NUGET) --skip-duplicate || exit 1
-	dotnet nuget push $@ -s github -k $(API_KEY_GITHUB) --skip-duplicate || exit 1
+	@f=$$(basename $@ .nupkg); ver=$$(echo $$f | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-.+)?$$'); \
+	id=$$(echo $${f%.$$ver} | tr '[:upper:]' '[:lower:]'); \
+	if curl -sfI "https://api.nuget.org/v3-flatcontainer/$$id/$$ver/$$id.$$ver.nupkg" >/dev/null; then \
+		echo "$$f already on nuget.org, skipping upload"; \
+	else \
+		dotnet nuget push $@ -s nuget.org -k $(API_KEY_NUGET) --skip-duplicate --timeout $(PUSH_TIMEOUT) || exit 1; \
+	fi
+	dotnet nuget push $@ -s github -k $(API_KEY_GITHUB) --skip-duplicate --timeout $(PUSH_TIMEOUT) || exit 1
 	@echo "Successfully published package $@"
