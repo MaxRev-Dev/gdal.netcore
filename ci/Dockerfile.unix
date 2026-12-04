@@ -28,7 +28,7 @@ RUN gcc -dumpversion | awk -F. '{ if ($1 < 12) { print "gcc >= 12 required, got 
     autoconf --version | head -1 | awk '{ if ($NF < 2.71) { print "autoconf >= 2.71 required, got " $NF; exit 1 } }'
 
 # install cmake latest (--break-system-packages: PEP 668 on bookworm)
-RUN pip install cmake --upgrade --break-system-packages
+RUN pip install cmake==4.4.5 --break-system-packages
 
 # Fetch vcpkg assets via curl; its own retry is 3 tries in ~4s, too fast for a
 # rate-limited host. Origin fallback stays on (no x-block-origin).

@@ -19,7 +19,7 @@ RUN chmod +x /tmp/install-swig-unix.sh && \
     SWIG_LOCK_FILE=/tmp/swig.lock SWIG_INSTALL_PREFIX=/usr/local /tmp/install-swig-unix.sh
 
 # install cmake latest (--break-system-packages: PEP 668 on bookworm)
-RUN pip install cmake --upgrade --break-system-packages
+RUN pip install cmake==4.4.5 --break-system-packages
 
 # vcpkg repo (change to your local clone of vcpkg)
 COPY ci/cache*/vcpkg-archives* /vcpkg-archives/
