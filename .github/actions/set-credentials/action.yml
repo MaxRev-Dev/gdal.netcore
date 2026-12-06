@@ -29,8 +29,11 @@ runs:
         dotnet nuget remove source nuget.org > $null -ErrorAction SilentlyContinue
         if ($env:API_USER_GITHUB -and $env:API_KEY_GITHUB) {
           dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u "$env:API_USER_GITHUB" -p "$env:API_KEY_GITHUB"
+        } elseif ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+          Write-Output "::notice::GitHub Packages credentials are unavailable (for example on Dependabot or fork PRs); skipping the github NuGet source"
         } else {
-          Write-Output "::notice::GitHub Packages credentials are unavailable (for example on Dependabot runs); skipping the github NuGet source"
+          Write-Output "::error::API_USER_GITHUB/API_KEY_GITHUB are empty on a $env:GITHUB_EVENT_NAME run"
+          exit 1
         }
         dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
         New-Item -Path "${{ github.workspace }}/nuget/" -ItemType Directory -Force
@@ -49,8 +52,11 @@ runs:
         dotnet nuget remove source nuget.org > /dev/null || :
         if [ -n "$API_USER_GITHUB" ] && [ -n "$API_KEY_GITHUB" ]; then
           dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u "$API_USER_GITHUB" -p "$API_KEY_GITHUB"
+        elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          echo "::notice::GitHub Packages credentials are unavailable (for example on Dependabot or fork PRs); skipping the github NuGet source"
         else
-          echo "::notice::GitHub Packages credentials are unavailable (for example on Dependabot runs); skipping the github NuGet source"
+          echo "::error::API_USER_GITHUB/API_KEY_GITHUB are empty on a $GITHUB_EVENT_NAME run"
+          exit 1
         fi
         dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
         mkdir -p "${{ github.workspace }}/nuget/"
