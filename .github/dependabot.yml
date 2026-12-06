@@ -25,3 +25,7 @@ updates:
     groups:
       build-images:
         patterns: ["*"]
+    ignore:
+      # The debian base sets the shipped glibc floor; a major bump drops supported distros.
+      - dependency-name: "debian"
+        update-types: ["version-update:semver-major"]
