@@ -532,7 +532,8 @@ function Build-Gdal {
     # libgeotiff comes from GDAL's internal copy, as on Linux and macOS, not from
     # the GisInternals SDK (libgeotiff 1.7.1). The vcpkg port is not an option: it
     # depends on vcpkg's proj, while GDAL links our own PROJ build. GeoTIFF lookup
-    # is disabled so FindGeoTIFF cannot resolve the SDK copy via CMAKE_PREFIX_PATH.
+    # is disabled to keep SDK GeoTIFF_* entries out of the cache, so the leak
+    # check below stays meaningful.
     cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "$env:GDAL_SOURCE" `
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
         -DCMAKE_C_FLAGS="$env:ARCH_FLAGS" `
@@ -582,22 +583,28 @@ function Build-Gdal {
         -DBUILD_CSHARP_BINDINGS=ON `
         -DBUILD_JAVA_BINDINGS=OFF `
         -DBUILD_PYTHON_BINDINGS=OFF
+    if ($LASTEXITCODE -ne 0) { throw "GDAL CMake configure failed (exit code $LASTEXITCODE)" }
 
     # Fail early if CMake resolved any HDF5, netCDF, CFITSIO, Xerces or GeoTIFF
     # path from the SDK. Catches mixed-ABI configurations that the DLL assertions
     # alone cannot detect (e.g. SDK headers with vcpkg libraries). libgeotiff is
     # linked statically, so the packaged-DLL check cannot see it at all.
     $cacheFile = "$env:GdalCmakeBuild\CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
+        throw "CMakeCache.txt not found at $cacheFile"
+    }
     $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC|GeoTIFF).*=.*$([regex]::Escape($env:SDK))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
         throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces/GeoTIFF path from the SDK."
     }
-    if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL(:[A-Z]+)?=(ON|TRUE|1)$" -Quiet)) {
-        throw "GDAL_USE_GEOTIFF_INTERNAL is not ON: GDAL would link an external libgeotiff."
+    # GDAL's option() turns the -D value into a typed BOOL entry; requiring the
+    # type proves GDAL consumed the option, not just that we passed it.
+    if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL:BOOL=(ON|TRUE|1)$" -Quiet)) {
+        throw "GDAL_USE_GEOTIFF_INTERNAL is not a configured BOOL set to ON: GDAL would link an external libgeotiff."
     }
-    Write-BuildStep "Verified HDF5/netCDF/CFITSIO/Xerces cache entries point to vcpkg and GeoTIFF uses GDAL's internal libgeotiff"
+    Write-BuildStep "Verified CMake cache: HDF5/netCDF/CFITSIO/Xerces point to vcpkg; GDAL_USE_GEOTIFF_INTERNAL is ON and no GeoTIFF entry comes from the SDK"
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
