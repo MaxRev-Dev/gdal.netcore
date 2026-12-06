@@ -9,8 +9,13 @@ updates:
       github-actions:
         patterns: ["*"]
   - package-ecosystem: nuget
+    # Explicit list: the legacy .NET Framework sample pins an unpublished version
+    # and makes every nuget update job fail with dependency_not_found.
     directories:
-      - /tests/**
+      - /tests/MaxRev.Gdal.Core.Tests
+      - /tests/MaxRev.Gdal.Core.Tests.AzureFunctions
+      - /tests/MaxRev.Gdal.Core.Tests.CLI
+      - /tests/MaxRev.Gdal.Core.Tests.XUnit
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
@@ -25,3 +30,7 @@ updates:
     groups:
       build-images:
         patterns: ["*"]
+    ignore:
+      # The debian base sets the shipped glibc floor; a major bump drops supported distros.
+      - dependency-name: "debian"
+        update-types: ["version-update:semver-major"]

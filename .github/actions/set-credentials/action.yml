@@ -2,11 +2,13 @@ name: "Cred Helper"
 description: "Set credentials for NuGet & GitHub packages"
 inputs:
   api-key-github:
-    required: true
-    description: "GitHub API key"
+    required: false
+    default: ''
+    description: "GitHub API key (empty on Dependabot runs; the github source is then skipped)"
   api-user-github:
-    required: true
-    description: "GitHub API user"
+    required: false
+    default: ''
+    description: "GitHub API user (empty on Dependabot runs; the github source is then skipped)"
   shell:
     required: false
     description: "Shell to use"
@@ -16,13 +18,23 @@ runs:
   steps:
     - name: NuGet - Update credentials windows
       if: ${{ inputs.shell == 'pwsh' }}
-      shell: ${{ inputs.shell }} 
+      shell: ${{ inputs.shell }}
+      env:
+        API_USER_GITHUB: ${{ inputs.api-user-github }}
+        API_KEY_GITHUB: ${{ inputs.api-key-github }}
       run: |
         dotnet nuget remove source local > $null -ErrorAction SilentlyContinue
         dotnet nuget remove source local.ci > $null -ErrorAction SilentlyContinue
         dotnet nuget remove source github > $null -ErrorAction SilentlyContinue
         dotnet nuget remove source nuget.org > $null -ErrorAction SilentlyContinue
-        dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u ${{ inputs.api-user-github }} -p ${{ inputs.api-key-github }}
+        if ($env:API_USER_GITHUB -and $env:API_KEY_GITHUB) {
+          dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u "$env:API_USER_GITHUB" -p "$env:API_KEY_GITHUB"
+        } elseif ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+          Write-Output "::notice::GitHub Packages credentials are unavailable (for example on Dependabot or fork PRs); skipping the github NuGet source"
+        } else {
+          Write-Output "::error::API_USER_GITHUB/API_KEY_GITHUB are empty on a $env:GITHUB_EVENT_NAME run"
+          exit 1
+        }
         dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
         New-Item -Path "${{ github.workspace }}/nuget/" -ItemType Directory -Force
         dotnet nuget add source "${{ github.workspace }}/nuget/" --name local.ci
@@ -30,12 +42,22 @@ runs:
     - name: NuGet - Update credentials unix
       if: ${{ inputs.shell == 'bash' }}
       shell: ${{ inputs.shell }}
+      env:
+        API_USER_GITHUB: ${{ inputs.api-user-github }}
+        API_KEY_GITHUB: ${{ inputs.api-key-github }}
       run: |
         dotnet nuget remove source local > /dev/null || :
         dotnet nuget remove source local.ci > /dev/null || :
         dotnet nuget remove source github > /dev/null || :
         dotnet nuget remove source nuget.org > /dev/null || :
-        dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u ${{ inputs.api-user-github }} -p ${{ inputs.api-key-github }}
+        if [ -n "$API_USER_GITHUB" ] && [ -n "$API_KEY_GITHUB" ]; then
+          dotnet nuget add source https://nuget.pkg.github.com/MaxRev-Dev/index.json --name github --store-password-in-clear-text -u "$API_USER_GITHUB" -p "$API_KEY_GITHUB"
+        elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          echo "::notice::GitHub Packages credentials are unavailable (for example on Dependabot or fork PRs); skipping the github NuGet source"
+        else
+          echo "::error::API_USER_GITHUB/API_KEY_GITHUB are empty on a $GITHUB_EVENT_NAME run"
+          exit 1
+        fi
         dotnet nuget add source https://api.nuget.org/v3/index.json --name nuget.org
         mkdir -p "${{ github.workspace }}/nuget/"
         dotnet nuget add source "${{ github.workspace }}/nuget/" --name local.ci
