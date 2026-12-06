@@ -529,6 +529,10 @@ function Build-Gdal {
     # -DOpenEXR_HALF_LIBRARY="$env:VCPKG_INSTALLED\lib\Imath-3_1.lib" `
     # -DOpenEXR_IEX_LIBRARY="$env:VCPKG_INSTALLED\lib\Iex-3_2.lib" `
 
+    # libgeotiff comes from GDAL's internal copy, as on Linux and macOS, not from
+    # the GisInternals SDK (libgeotiff 1.7.1). The vcpkg port is not an option: it
+    # depends on vcpkg's proj, while GDAL links our own PROJ build. GeoTIFF lookup
+    # is disabled so FindGeoTIFF cannot resolve the SDK copy via CMAKE_PREFIX_PATH.
     cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "$env:GDAL_SOURCE" `
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
         -DCMAKE_C_FLAGS="$env:ARCH_FLAGS" `
@@ -570,6 +574,8 @@ function Build-Gdal {
         -DGDAL_USE_MYSQL=ON `
         -DGDAL_USE_KEA=OFF `
         -DGDAL_USE_ZLIB_INTERNAL=ON `
+        -DGDAL_USE_GEOTIFF_INTERNAL=ON `
+        -DCMAKE_DISABLE_FIND_PACKAGE_GeoTIFF=ON `
         -DGDAL_CSHARP_APPS=ON `
         -DGDAL_CSHARP_TESTS=OFF `
         -DGDAL_CSHARP_BUILD_NUPKG=OFF `
@@ -577,17 +583,21 @@ function Build-Gdal {
         -DBUILD_JAVA_BINDINGS=OFF `
         -DBUILD_PYTHON_BINDINGS=OFF
 
-    # Fail early if CMake resolved any HDF5, netCDF, CFITSIO or Xerces path from
-    # the SDK instead of vcpkg. Catches mixed-ABI configurations that the DLL
-    # assertions alone cannot detect (e.g. SDK headers with vcpkg libraries).
+    # Fail early if CMake resolved any HDF5, netCDF, CFITSIO, Xerces or GeoTIFF
+    # path from the SDK. Catches mixed-ABI configurations that the DLL assertions
+    # alone cannot detect (e.g. SDK headers with vcpkg libraries). libgeotiff is
+    # linked statically, so the packaged-DLL check cannot see it at all.
     $cacheFile = "$env:GdalCmakeBuild\CMakeCache.txt"
-    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC).*=.*$([regex]::Escape($env:SDK))" |
+    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC|GeoTIFF).*=.*$([regex]::Escape($env:SDK))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces path from the SDK."
+        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces/GeoTIFF path from the SDK."
     }
-    Write-BuildStep "Verified HDF5/netCDF/CFITSIO/Xerces cache entries point to vcpkg"
+    if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL(:[A-Z]+)?=(ON|TRUE|1)$" -Quiet)) {
+        throw "GDAL_USE_GEOTIFF_INTERNAL is not ON: GDAL would link an external libgeotiff."
+    }
+    Write-BuildStep "Verified HDF5/netCDF/CFITSIO/Xerces cache entries point to vcpkg and GeoTIFF uses GDAL's internal libgeotiff"
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
