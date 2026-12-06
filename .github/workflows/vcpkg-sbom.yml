@@ -42,6 +42,13 @@ jobs:
           path: .vcpkg-security
           fetch-depth: 0
           persist-credentials: false
+      # The x64 runner resolves arm64-linux as a cross triplet: vcpkg's linux
+      # toolchain then selects aarch64-linux-gnu-gcc/g++ for compiler detection.
+      - name: Install arm64 cross compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y crossbuild-essential-arm64
       - name: Bootstrap pinned vcpkg
         if: runner.os != 'Windows'
         run: .vcpkg-security/bootstrap-vcpkg.sh -disableMetrics
