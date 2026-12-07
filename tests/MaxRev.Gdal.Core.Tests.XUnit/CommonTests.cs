@@ -59,6 +59,8 @@ namespace GdalCore_XUnit
         /// GitHub Actions, where it fails.
         /// A second server whose leaf chains to a root that is in no trust store is the negative
         /// control: reading it must fail, which shows that TLS verification is active.
+        /// A third read sets CURL_CA_BUNDLE (CURLOPT_CAINFO) to a PEM with the test root, which covers
+        /// the libcurl Schannel manual verification path next to the default auto-validation path.
         /// </summary>
         [Fact]
         public void VsiCurl_Https_ChainWithoutRevocationInfo_Succeeds_Windows()
@@ -150,6 +152,29 @@ namespace GdalCore_XUnit
                     Assert.True(untrustedServer.Requests.Count == 0,
                         $"Negative control failed: the untrusted server at {untrustedRead.Url} received an HTTP request, "
                         + $"so the client accepted its certificate. {untrustedRead.Description}");
+
+                    // Second positive read, through curl's Schannel manual verification path (lib/vtls/schannel_verify.c).
+                    // That path is used when CURLOPT_CAINFO is set. GDAL maps CURL_CA_BUNDLE to it in cpl_http.cpp.
+                    // libcurl then builds the chain itself instead of leaving it to Schannel, and this is the path
+                    // that reported "the revocation status is unknown" in #294. The bundle holds only the test root.
+                    // It is set after the negative control on purpose, so the control still runs without a CA bundle.
+                    var caBundle = Path.Combine(Path.GetTempPath(), $"gdal-294-ca-{Guid.NewGuid():N}.pem");
+                    var previousCaBundle = Gdal.GetConfigOption("CURL_CA_BUNDLE", null);
+                    try
+                    {
+                        File.WriteAllText(caBundle, pki.RootPublic.ExportCertificatePem());
+                        Gdal.SetConfigOption("CURL_CA_BUNDLE", caBundle);
+
+                        var caInfoRead = ReadThroughVsiCurl(server, payload);
+                        Assert.True(caInfoRead.Matches,
+                            $"CAINFO/manual verification path: reading {caInfoRead.Url} with CURL_CA_BUNDLE={caBundle} failed {caInfoRead.Description}");
+                    }
+                    finally
+                    {
+                        Gdal.SetConfigOption("CURL_CA_BUNDLE", previousCaBundle);
+                        File.Delete(caBundle);
+                        Gdal.VSICurlClearCache();
+                    }
                 }
                 finally
                 {
