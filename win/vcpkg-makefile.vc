@@ -20,7 +20,7 @@ VCPKG_MANIFEST_ROOT = $(MAKEDIR)\..\shared
 VCPKG_MANIFEST_LOCK = $(VCPKG_MANIFEST_ROOT)\vcpkg-lock.json
 VCPKG_MANIFEST_LOCK_INSTALLED = $(VCPKG_INSTALL_ROOT)\vcpkg\vcpkg-lock.json
 # Windows-only overlay ports (patched curl, #294). Not in shared/vcpkg-configuration.json,
-# which Linux and macOS share.
+# which all three platforms share, so an overlay there would also apply on Linux and macOS.
 VCPKG_PORTS_OVERLAY = --overlay-ports="$(MAKEDIR)\vcpkg-ports"
 VCPKG_MANIFEST_ARGS = --x-manifest-root="$(VCPKG_MANIFEST_ROOT)" --x-install-root="$(VCPKG_INSTALL_ROOT)" $(VCPKG_TRIPLETS_OVERLAY) $(VCPKG_PORTS_OVERLAY) --no-print-usage
 

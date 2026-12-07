@@ -112,6 +112,15 @@ For a targeted vcpkg security fix, follow the libcurl (`55ffd9b`) and brotli
   with the vcpkg port name, fixed `version` and appropriate `port-version`.
   The libcurl port is named `curl`; brotli can be pinned as a transitive
   dependency without adding it to each platform feature list.
+- libcurl on Windows: the overlay port
+  [`win/vcpkg-ports/curl`](win/vcpkg-ports/curl) wins over the `overrides` entry,
+  so changing the override alone leaves Windows on the old curl. A curl bump
+  also needs the overlay refreshed from the new upstream port: copy the upstream
+  port files, rebase `schannel-revoke-best-effort.patch` onto the new curl
+  sources, reapply the `CURL_DEFAULT_SSL_BACKEND` change listed in the header of
+  its `portfile.cmake`, and keep `port-version` above the upstream one.
+  `Confirm-CurlOverlayVersion` in [`win/partials.psm1`](win/partials.psm1) fails
+  the Windows build when the overlay `version` differs from the override.
 - Update the registry `HEAD` in
   [`shared/vcpkg-lock.json`](shared/vcpkg-lock.json) to a vcpkg commit that
   contains that port version. Both examples kept the default registry baseline

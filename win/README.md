@@ -35,6 +35,9 @@ The Windows build uses the same shared VCPKG manifest authority as Unix and macO
 - `../shared/vcpkg-configuration.json`
 - `../shared/vcpkg-lock.json`
 
+On Windows only, `vcpkg-ports/` holds overlay ports that win over the shared manifest
+`overrides` (currently a patched `curl`, see `vcpkg-ports/curl/portfile.cmake`).
+
 ### Building: (in PowerShell)
 
 1. Call `./install.ps1` to install all required packages and tools. <br/>

@@ -55,6 +55,10 @@ namespace GdalCore_XUnit
         /// (0x80092012) when the server chain is trusted but the leaf has no OCSP/AIA or CRL
         /// distribution point (for example behind a TLS-inspection proxy).
         /// Needs an elevated process because the test root CA goes to LocalMachine\Root.
+        /// Without elevation the test skips silently (it is reported as passed), except on
+        /// GitHub Actions, where it fails.
+        /// A second server whose leaf chains to a root that is in no trust store is the negative
+        /// control: reading it must fail, which shows that TLS verification is active.
         /// </summary>
         [Fact]
         public void VsiCurl_Https_ChainWithoutRevocationInfo_Succeeds_Windows()
@@ -90,7 +94,8 @@ namespace GdalCore_XUnit
             try
             {
                 // Premise checks: the chain is trusted by the OS, and nothing in it carries revocation info.
-                // A failure further down can then only come from revocation handling in libcurl/Schannel.
+                // A failure further down points at libcurl/Schannel or GDAL rather than at the test PKI,
+                // most likely at revocation handling.
                 Assert.DoesNotContain(pki.Leaf.Extensions, IsRevocationInfoExtension);
                 Assert.DoesNotContain(pki.RootPublic.Extensions, IsRevocationInfoExtension);
                 using (var chain = new X509Chain())
@@ -106,14 +111,17 @@ namespace GdalCore_XUnit
                 var payload = new byte[40_000];
                 new Random(294).NextBytes(payload);
 
+                // Negative control PKI: an independent root that is never added to any store.
+                using var untrustedPki = TestPki.Create();
                 using var server = TlsPayloadServer.Start(pki.Leaf, payload);
-                var url = $"/vsicurl/https://localhost:{server.Port}/payload.bin";
-                var copy = Path.Combine(Path.GetTempPath(), $"gdal-294-{Guid.NewGuid():N}.bin");
+                using var untrustedServer = TlsPayloadServer.Start(untrustedPki.Leaf, payload);
 
                 // No TLS options here on purpose (no UNSAFESSL, no CA bundle): the default Schannel setup is under test.
+                // The negative control below fails the test if such an option is set in the environment.
+                // CPL_VSIL_CURL_NON_CACHED is not used: GDAL splits it on ':', so it cannot hold a URL prefix with a port.
+                // ReadThroughVsiCurl clears the /vsicurl/ cache before every read instead.
                 var config = new Dictionary<string, string>
                 {
-                    ["CPL_VSIL_CURL_NON_CACHED"] = "YES",
                     ["GDAL_HTTP_MAX_RETRY"] = "0",
                     ["GDAL_HTTP_TIMEOUT"] = "30",
                 };
@@ -125,37 +133,23 @@ namespace GdalCore_XUnit
                         Gdal.SetConfigOption(option.Key, option.Value);
                     }
 
-                    Gdal.VSICurlClearCache();
-                    Gdal.ErrorReset();
-                    Gdal.VSIErrorReset();
-
-                    var copyResult = -1;
-                    string exceptionMessage = null;
-                    try
+                    var trustedRead = ReadThroughVsiCurl(server, payload);
+                    if (!trustedRead.Matches)
                     {
-                        copyResult = Gdal.CopyFile(url, copy, IntPtr.Zero, -1, null, null, null);
-                    }
-                    catch (Exception ex)
-                    {
-                        exceptionMessage = ex.Message;
+                        Assert.Fail($"Reading {trustedRead.Url} through GDAL failed {trustedRead.Description}");
                     }
 
-                    var received = copyResult == 0 && File.Exists(copy) ? File.ReadAllBytes(copy) : null;
-                    var matches = received != null && received.AsSpan().SequenceEqual(payload);
-                    if (!matches)
-                    {
-                        // The VSI error carries the transport level reason, for example the schannel error text.
-                        var lastGdalError = Gdal.GetLastErrorMsg();
-                        var lastVsiError = Gdal.VSIGetLastErrorMsg();
-                        Assert.Fail(
-                            $"Reading {url} through GDAL failed (CopyFile returned {copyResult}, "
-                            + $"received {(received == null ? "nothing" : received.Length + " bytes")} of {payload.Length}).{Environment.NewLine}"
-                            + $"Exception: {exceptionMessage ?? "<none>"}{Environment.NewLine}"
-                            + $"GDAL last error: {lastGdalError}{Environment.NewLine}"
-                            + $"VSI last error: {lastVsiError}{Environment.NewLine}"
-                            + $"Server requests: [{string.Join(" | ", server.Requests)}]{Environment.NewLine}"
-                            + $"Server errors: [{string.Join(" | ", server.Errors)}]");
-                    }
+                    // Negative control: the same payload from a server whose root is not trusted must not be readable.
+                    // Otherwise verification is off (GDAL_HTTP_UNSAFESSL, a CA bundle or another override)
+                    // and the read above did not prove that Schannel accepted a chain without revocation info.
+                    var untrustedRead = ReadThroughVsiCurl(untrustedServer, payload);
+                    _outputHelper.WriteLine($"Negative control, reading {untrustedRead.Url} through GDAL {untrustedRead.Description}");
+                    Assert.False(untrustedRead.Matches,
+                        $"Negative control failed: {untrustedRead.Url} has an untrusted root but was read through GDAL, "
+                        + $"so TLS verification is not active. {untrustedRead.Description}");
+                    Assert.True(untrustedServer.Requests.Count == 0,
+                        $"Negative control failed: the untrusted server at {untrustedRead.Url} received an HTTP request, "
+                        + $"so the client accepted its certificate. {untrustedRead.Description}");
                 }
                 finally
                 {
@@ -165,7 +159,6 @@ namespace GdalCore_XUnit
                     }
 
                     Gdal.VSICurlClearCache();
-                    File.Delete(copy);
                 }
             }
             finally
@@ -176,7 +169,8 @@ namespace GdalCore_XUnit
                 }
                 catch (Exception ex)
                 {
-                    // Do not mask the test result, but make a leftover trusted test root very visible.
+                    // Do not mask the test result. xunit shows this output for failing tests or at detailed
+                    // verbosity only, so a leftover trusted test root is easy to miss on a passing run.
                     _outputHelper.WriteLine(
                         $"WARNING: failed to remove the test root {pki.RootPublic.Subject} "
                         + $"(thumbprint {pki.RootPublic.Thumbprint}) from LocalMachine\\Root: {ex.Message}");
@@ -190,6 +184,73 @@ namespace GdalCore_XUnit
         {
             // CRL Distribution Points, Authority Information Access (OCSP / CA issuers), Freshest CRL
             return extension.Oid?.Value is "2.5.29.31" or "1.3.6.1.5.5.7.1.1" or "2.5.29.46";
+        }
+
+        /// <summary>
+        /// Copies the payload of the server through /vsicurl/ into a temp file and compares it with the expected bytes.
+        /// A failed read is reported in the result, not thrown. The GDAL error state is reset afterwards,
+        /// so an expected failure does not leak into later tests.
+        /// </summary>
+        private static VsiReadResult ReadThroughVsiCurl(TlsPayloadServer server, byte[] payload)
+        {
+            var url = $"/vsicurl/https://localhost:{server.Port}/payload.bin";
+            var copy = Path.Combine(Path.GetTempPath(), $"gdal-294-{Guid.NewGuid():N}.bin");
+            try
+            {
+                Gdal.VSICurlClearCache();
+                Gdal.ErrorReset();
+                Gdal.VSIErrorReset();
+
+                var copyResult = -1;
+                string exceptionMessage = null;
+                try
+                {
+                    copyResult = Gdal.CopyFile(url, copy, IntPtr.Zero, -1, null, null, null);
+                }
+                catch (Exception ex)
+                {
+                    exceptionMessage = ex.Message;
+                }
+
+                var received = copyResult == 0 && File.Exists(copy) ? File.ReadAllBytes(copy) : null;
+                var matches = received != null && received.AsSpan().SequenceEqual(payload);
+
+                // The VSI error carries the transport level reason, for example the schannel error text.
+                var description =
+                    $"(CopyFile returned {copyResult}, "
+                    + $"received {(received == null ? "nothing" : received.Length + " bytes")} of {payload.Length}).{Environment.NewLine}"
+                    + $"Exception: {exceptionMessage ?? "<none>"}{Environment.NewLine}"
+                    + $"GDAL last error: {Gdal.GetLastErrorMsg()}{Environment.NewLine}"
+                    + $"VSI last error: {Gdal.VSIGetLastErrorMsg()}{Environment.NewLine}"
+                    + $"Server requests: [{string.Join(" | ", server.Requests)}]{Environment.NewLine}"
+                    + $"Server errors: [{string.Join(" | ", server.Errors)}]";
+                return new VsiReadResult(url, matches, description);
+            }
+            finally
+            {
+                File.Delete(copy);
+                Gdal.VSICurlClearCache();
+                Gdal.ErrorReset();
+                Gdal.VSIErrorReset();
+            }
+        }
+
+        private sealed class VsiReadResult
+        {
+            public VsiReadResult(string url, bool matches, string description)
+            {
+                Url = url;
+                Matches = matches;
+                Description = description;
+            }
+
+            public string Url { get; }
+
+            /// <summary>True when the copy succeeded and the bytes equal the payload.</summary>
+            public bool Matches { get; }
+
+            /// <summary>The CopyFile outcome, the GDAL and VSI errors and what the server saw.</summary>
+            public string Description { get; }
         }
 
         [Theory]
@@ -414,6 +475,7 @@ namespace GdalCore_XUnit
 
         /// <summary>
         /// Throwaway PKI for the #294 test: a self-signed test root and a localhost leaf signed by it.
+        /// Every call creates an independent root, so a second instance serves as an untrusted chain.
         /// Neither certificate has CRL Distribution Points or Authority Information Access.
         /// </summary>
         private sealed class TestPki : IDisposable
@@ -532,7 +594,7 @@ namespace GdalCore_XUnit
                 }
                 catch (AggregateException)
                 {
-                    // handlers record their own failures, nothing to report during teardown
+                    // connection handlers and the accept loop record or swallow their own failures, nothing to report during teardown
                 }
 
                 _cts.Dispose();
@@ -582,7 +644,7 @@ namespace GdalCore_XUnit
                         var request = await ReadRequestHeadAsync(ssl, token);
                         if (request == null)
                         {
-                            return; // client connected and left without sending a request
+                            return; // client closed the connection before sending a complete request head
                         }
 
                         _requests.Enqueue(request.Replace("\r\n", " ").Trim());
@@ -685,7 +747,11 @@ namespace GdalCore_XUnit
                 await stream.FlushAsync(token);
             }
 
-            /// <summary>Parses the first range of "bytes=a-b", "bytes=a-" or "bytes=-n". The end is clamped to length - 1.</summary>
+            /// <summary>
+        /// Parses the first range of "bytes=a-b", "bytes=a-" or "bytes=-n". The end is clamped to length - 1.
+        /// Returns true for an unsatisfiable range (start at or beyond the length), which the caller answers with 416,
+        /// and false for a malformed one, which the caller answers with the full payload (200).
+        /// </summary>
             private static bool TryParseRange(string header, int length, out long start, out long end)
             {
                 start = 0;

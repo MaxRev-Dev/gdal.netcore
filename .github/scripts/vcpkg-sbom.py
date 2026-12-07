@@ -4,7 +4,10 @@ The versioned vcpkg CLI emits one package per indented plan row. Reject empty
 plans and missing direct dependencies so format drift cannot silently omit them.
 Generic PURLs retain vcpkg identity; they do not claim an OSV ecosystem mapping.
 Built-in triplets approximate the shipped port set: release builds use custom
-release-only triplets. These plans are not SBOMs of built release binaries.
+release-only triplets. Windows plans also use the overlay ports in win/vcpkg-ports,
+as the Windows build does, so they report the patched curl that ships (for example
+8.22.0#2) instead of the registry port. These plans are not SBOMs of built release
+binaries.
 """
 
 import datetime
@@ -24,6 +27,8 @@ def main():
     output = Path(sys.argv[2]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     manifest_root = Path("shared").resolve()
+    # Windows-only overlay ports (patched curl), passed to vcpkg install by win/vcpkg-makefile.vc
+    windows_overlay_ports = Path("win/vcpkg-ports").resolve()
     manifest = json.loads((manifest_root / "vcpkg.json").read_text())
     configuration = json.loads((manifest_root / "vcpkg-configuration.json").read_text())
     baseline = configuration["default-registry"]["baseline"]
@@ -65,6 +70,10 @@ def main():
                 f"--triplet={triplet}",
                 "--x-no-default-features", f"--x-feature={feature}",
             ]
+            if platform == "windows":
+                if not windows_overlay_ports.is_dir():
+                    raise FileNotFoundError(f"Missing Windows overlay ports: {windows_overlay_ports}")
+                command.append(f"--overlay-ports={windows_overlay_ports}")
             result = subprocess.run(
                 command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 env={**os.environ, "VSLANG": "1033", "VCPKG_DISABLE_METRICS": "1"},
