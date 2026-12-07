@@ -80,7 +80,10 @@ function Get-WindowsBuildSignature {
     Set-GdalVariables
 
     $root = Get-ForceResolvePath "$PSScriptRoot\.."
-    $commonInputs = Get-FileSignatures -Paths @(
+    # Overlay ports that win/vcpkg-makefile.vc passes to vcpkg install
+    $overlayPortFiles = @(Get-ChildItem -LiteralPath "$root\win\vcpkg-ports" -Recurse -File |
+        Sort-Object FullName | ForEach-Object { $_.FullName })
+    $commonInputs = Get-FileSignatures -Paths (@(
         "$root\shared\GdalCore.opt",
         "$root\win\install.ps1",
         "$root\win\partials.psm1",
@@ -90,7 +93,7 @@ function Get-WindowsBuildSignature {
         "$root\shared\vcpkg-configuration.json",
         "$root\shared\vcpkg-lock.json",
         "$root\shared\patch\CMakeLists.txt.patch"
-    )
+    ) + $overlayPortFiles)
 
     switch ($Component) {
         "vcpkg" {
@@ -322,8 +325,69 @@ function Install-VcpkgPackagesSharedConfig {
 
         Write-BuildInfo "Installing Windows dependencies from shared manifest $env:VCPKG_MANIFEST_ROOT\vcpkg.json with lock $env:VCPKG_LOCKFILE"
         exec { & nmake -f ./vcpkg-makefile.vc install_requirements }
+        Confirm-CurlTlsBackends
         Save-WindowsBuildReuse -Component "vcpkg"
     }
+}
+
+# libcurl is built with Schannel and OpenSSL (win/vcpkg-ports/curl): Schannel must
+# be the default backend (#284) and OpenSSL must stay available as the
+# CURL_SSL_BACKEND=openssl opt-in (#294). In a MultiSSL build "curl -V" lists every
+# backend and puts the inactive ones in parentheses, for example
+# "curl 8.22.0 (x86_64-pc-win32) libcurl/8.22.0 (OpenSSL/3.5.2) Schannel zlib/1.3.1".
+# Returns the problems found; an empty result means the output is as expected.
+function Get-CurlTlsBackendProblems {
+    param (
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [string[]] $VersionOutput
+    )
+
+    # [string] turns a missing line into "", so the -notmatch checks below fail it
+    [string] $versionLine = $VersionOutput | Where-Object { $_ -match '^curl \S+ .*libcurl/' } | Select-Object -First 1
+    [string] $featuresLine = $VersionOutput | Where-Object { $_ -like 'Features:*' } | Select-Object -First 1
+    $problems = @()
+    if ($versionLine -notmatch '(^|\s)Schannel(\s|$)') {
+        $problems += "Schannel is not the active TLS backend"
+    }
+    if ($versionLine -notmatch '\(OpenSSL/[^)]+\)') {
+        $problems += "OpenSSL is not available as an inactive TLS backend"
+    }
+    if ($featuresLine -notmatch '(^|\s)MultiSSL(\s|$)') {
+        $problems += "MultiSSL is missing from the curl features"
+    }
+    return $problems
+}
+
+function Confirm-CurlTlsBackends {
+    $curlExe = "$env:VCPKG_INSTALLED\tools\curl\curl.exe"
+    if (-not (Test-Path -LiteralPath $curlExe -PathType Leaf)) {
+        throw "curl TLS backend check: $curlExe not found (curl[tool] feature)"
+    }
+
+    $savedBackend = $env:CURL_SSL_BACKEND
+    $savedPath = $env:PATH
+    try {
+        # Check the compiled default, not a backend chosen by the environment
+        $env:CURL_SSL_BACKEND = $null
+        $env:PATH = "$env:VCPKG_INSTALLED\bin;$env:PATH"
+        $versionOutput = @(& $curlExe -V 2>&1 | ForEach-Object { "$_" })
+        $curlExitCode = $LASTEXITCODE
+    }
+    finally {
+        $env:CURL_SSL_BACKEND = $savedBackend
+        $env:PATH = $savedPath
+    }
+
+    $versionOutput | ForEach-Object { Write-BuildInfo "curl -V: $_" }
+    if ($curlExitCode -ne 0) {
+        throw "curl TLS backend check: '$curlExe -V' exited with code $curlExitCode"
+    }
+    $problems = @(Get-CurlTlsBackendProblems -VersionOutput $versionOutput)
+    if ($problems.Count -gt 0) {
+        throw "curl TLS backend check failed: $($problems -join '; ')"
+    }
+    Write-BuildInfo "curl TLS backends OK: Schannel is the default, OpenSSL is available"
 }
 
 function Install-Proj {

@@ -12,6 +12,7 @@
       "version": "2.7.5"
     },
     {
+      "$comment": "Windows builds curl from the overlay port win/vcpkg-ports/curl, a patched copy of this version. Bump both together.",
       "name": "curl",
       "version": "8.22.0",
       "port-version": 1
@@ -264,7 +265,8 @@
           "name": "curl",
           "features": [
             "tool",
-            "ssl"
+            "ssl",
+            "openssl"
           ]
         },
         "openssl",

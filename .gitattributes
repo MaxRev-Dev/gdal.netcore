@@ -201,3 +201,7 @@
 tests/MaxRev.Gdal.Core.Tests.XUnit/samples-raster/** linguist-vendored
 tests/MaxRev.Gdal.Core.Tests.XUnit/samples-vector/** linguist-vendored
 tests/MaxRev.Gdal.Core.Tests.XUnit/utf8-data/** linguist-vendored
+
+# vcpkg overlay ports keep LF line endings, as upstream vcpkg does ("* -text"),
+# so their patches apply on Windows checkouts exactly as they do upstream.
+win/vcpkg-ports/** -text

@@ -1,0 +1,18 @@
+diff --git a/lib/vtls/vtls_config.c b/lib/vtls/vtls_config.c
+index 080d513..288c4ba 100644
+--- a/lib/vtls/vtls_config.c
++++ b/lib/vtls/vtls_config.c
+@@ -106,6 +106,13 @@ void Curl_ssl_config_init(struct ssl_primary_config *sslc)
+   sslc->verifypeer = TRUE;
+   sslc->verifyhost = TRUE;
+   sslc->cache_session = TRUE; /* caching by default */
++#ifdef USE_SCHANNEL
++  /* gdal.netcore: Schannel hard-fails when revocation status cannot be
++   * determined (no CRL/OCSP endpoint, or offline). Default to best effort, so
++   * a certificate known to be revoked still fails. An explicit
++   * CURLOPT_SSL_OPTIONS replaces this default. Ignored by other backends. */
++  sslc->ssl_options = (uint8_t)CURLSSLOPT_REVOKE_BEST_EFFORT;
++#endif
+ }
+ 
+ void Curl_ssl_config_cleanup(struct ssl_primary_config *sslc)
