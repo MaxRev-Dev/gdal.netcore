@@ -80,7 +80,11 @@ function Get-WindowsBuildSignature {
     Set-GdalVariables
 
     $root = Get-ForceResolvePath "$PSScriptRoot\.."
-    $commonInputs = Get-FileSignatures -Paths @(
+    # Overlay port files are build inputs: win/vcpkg-makefile.vc passes them to vcpkg install,
+    # so changing one must invalidate reuse
+    $overlayPortFiles = @(Get-ChildItem -LiteralPath "$root\win\vcpkg-ports" -Recurse -File |
+        Sort-Object FullName | ForEach-Object { $_.FullName })
+    $commonInputs = Get-FileSignatures -Paths (@(
         "$root\shared\GdalCore.opt",
         "$root\win\install.ps1",
         "$root\win\partials.psm1",
@@ -90,7 +94,7 @@ function Get-WindowsBuildSignature {
         "$root\shared\vcpkg-configuration.json",
         "$root\shared\vcpkg-lock.json",
         "$root\shared\patch\CMakeLists.txt.patch"
-    )
+    ) + $overlayPortFiles)
 
     switch ($Component) {
         "vcpkg" {
@@ -310,6 +314,7 @@ function Install-VcpkgPackagesSharedConfig {
     )
     
     if ($installVcpkgPackages) {
+        Confirm-CurlOverlayVersion
         if (Test-WindowsBuildReuse -Component "vcpkg" `
                 -RequiredPaths @(
                     "$env:VCPKG_ROOT_GDAL\vcpkg.exe",
@@ -322,8 +327,154 @@ function Install-VcpkgPackagesSharedConfig {
 
         Write-BuildInfo "Installing Windows dependencies from shared manifest $env:VCPKG_MANIFEST_ROOT\vcpkg.json with lock $env:VCPKG_LOCKFILE"
         exec { & nmake -f ./vcpkg-makefile.vc install_requirements }
+        Confirm-CurlTlsBackends
         Save-WindowsBuildReuse -Component "vcpkg"
     }
+}
+
+# Overlay ports ignore the "overrides" of the manifest, so on Windows the overlay port
+# win/vcpkg-ports/curl wins over the curl entry in shared/vcpkg.json. A curl bump that
+# misses the overlay would leave Windows on the old curl without any error, so fail
+# when the two versions differ. port-version is not compared: the overlay keeps its own
+# port-version above the upstream one on purpose.
+function Confirm-CurlOverlayVersion {
+    param (
+        [string] $ManifestPath = (Join-Path $PSScriptRoot '../shared/vcpkg.json'),
+        [string] $OverlayManifestPath = (Join-Path $PSScriptRoot 'vcpkg-ports/curl/vcpkg.json')
+    )
+
+    foreach ($path in @($ManifestPath, $OverlayManifestPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "curl overlay version check: $path not found"
+        }
+    }
+
+    $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+    $override = @($manifest.overrides | Where-Object { $_.name -eq 'curl' }) | Select-Object -First 1
+    $overlay = Get-Content -LiteralPath $OverlayManifestPath -Raw | ConvertFrom-Json
+    [string] $overrideVersion = $override.version
+    [string] $overlayVersion = $overlay.version
+    if ([string]::IsNullOrWhiteSpace($overrideVersion)) {
+        throw "curl overlay version check: no curl version in the overrides of $ManifestPath"
+    }
+    if ([string]::IsNullOrWhiteSpace($overlayVersion)) {
+        throw "curl overlay version check: no version in $OverlayManifestPath"
+    }
+    if ($overrideVersion -ne $overlayVersion) {
+        throw ("curl overlay version drift: the curl override in $ManifestPath is $overrideVersion, " +
+            "but the overlay port in $OverlayManifestPath is $overlayVersion. On Windows the overlay " +
+            "port wins over the override, so refresh win/vcpkg-ports/curl from the upstream port for " +
+            "the new version (see CONTRIBUTING.md) or fix the override.")
+    }
+    Write-BuildInfo "curl overlay port matches the shared manifest override: $overlayVersion"
+}
+
+# libcurl is built with Schannel and OpenSSL (win/vcpkg-ports/curl): Schannel must
+# be the default backend (#284) and OpenSSL must stay available as the
+# CURL_SSL_BACKEND=openssl opt-in (#294). In a MultiSSL build "curl -V" lists every
+# backend and puts the inactive ones in parentheses, for example
+# "curl 8.22.0 (x86_64-pc-win32) libcurl/8.22.0 (OpenSSL/3.5.2) Schannel zlib/1.3.1",
+# and "OpenSSL/3.5.2 (Schannel)" when CURL_SSL_BACKEND=openssl is set.
+# The same overlay makes Schannel revocation checks best effort
+# (schannel-revoke-best-effort.patch, #294). That default also covers HTTPS proxy
+# connections: CURLOPT_SSL_OPTIONS replaces it for the origin and
+# CURLOPT_PROXY_SSL_OPTIONS for the proxy. "curl -V" cannot show it, only the
+# Windows test for #294 in CommonTests covers it.
+# Returns the problems found; an empty result means the output is as expected.
+function Get-CurlTlsBackendProblems {
+    param (
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]] $VersionOutput,
+
+        # The backend that must be active; the other one must be listed in parentheses
+        [ValidateSet('Schannel', 'OpenSSL')]
+        [string] $Active = 'Schannel'
+    )
+
+    if (@($VersionOutput | Where-Object { $_ -match '\S' }).Count -eq 0) {
+        return @("curl -V output was empty")
+    }
+
+    # [string] turns a missing line into "", so the -notmatch checks below fail it
+    [string] $versionLine = $VersionOutput | Where-Object { $_ -match '^curl \S+ .*libcurl/' } | Select-Object -First 1
+    if (-not $versionLine) {
+        return @("curl -V output has no 'curl <version> ... libcurl/<version>' line")
+    }
+    [string] $featuresLine = $VersionOutput | Where-Object { $_ -like 'Features:*' } | Select-Object -First 1
+
+    $activePattern = @{ Schannel = '(^|\s)Schannel(\s|$)'; OpenSSL = '(^|\s)OpenSSL/[^\s)]+(\s|$)' }
+    $inactivePattern = @{ Schannel = '\(Schannel\)'; OpenSSL = '\(OpenSSL/[^)]+\)' }
+    $inactive = 'OpenSSL'
+    if ($Active -eq 'OpenSSL') {
+        $inactive = 'Schannel'
+    }
+
+    $problems = @()
+    if ($versionLine -notmatch $activePattern[$Active]) {
+        $problems += "$Active is not the active TLS backend"
+    }
+    if ($versionLine -notmatch $inactivePattern[$inactive]) {
+        $problems += "$inactive is not available as an inactive TLS backend"
+    }
+    if ($featuresLine -notmatch '(^|\s)MultiSSL(\s|$)') {
+        $problems += "MultiSSL is missing from the curl features"
+    }
+    return $problems
+}
+
+# Runs "curl -V" with CURL_SSL_BACKEND set to $Backend, or removed when $Backend is $null.
+# The variable and PATH are restored afterwards, so nothing leaks into the rest of the build.
+function Invoke-CurlVersion {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string] $CurlExe,
+
+        [AllowNull()]
+        $Backend = $null
+    )
+
+    $savedBackend = $env:CURL_SSL_BACKEND
+    $savedPath = $env:PATH
+    try {
+        $env:CURL_SSL_BACKEND = $Backend
+        # curl.exe must find libcurl.dll and its dependencies in bin, they are not necessarily next to it
+        $env:PATH = "$env:VCPKG_INSTALLED\bin;$env:PATH"
+        $output = @(& $CurlExe -V 2>&1 | ForEach-Object { "$_" })
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $env:CURL_SSL_BACKEND = $savedBackend
+        $env:PATH = $savedPath
+    }
+    return [pscustomobject]@{ Output = $output; ExitCode = $exitCode }
+}
+
+function Confirm-CurlTlsBackends {
+    $curlExe = "$env:VCPKG_INSTALLED\tools\curl\curl.exe"
+    if (-not (Test-Path -LiteralPath $curlExe -PathType Leaf)) {
+        throw "curl TLS backend check: $curlExe not found (curl[tool] feature)"
+    }
+
+    $checks = @(
+        # The compiled default, not a backend chosen by the environment
+        @{ Label = "default"; Backend = $null; Active = "Schannel" },
+        # The documented opt-in must really switch the backend
+        @{ Label = "CURL_SSL_BACKEND=openssl"; Backend = "openssl"; Active = "OpenSSL" }
+    )
+    foreach ($check in $checks) {
+        $result = Invoke-CurlVersion -CurlExe $curlExe -Backend $check.Backend
+        $result.Output | ForEach-Object { Write-BuildInfo "curl -V ($($check.Label)): $_" }
+        if ($result.ExitCode -ne 0) {
+            throw "curl TLS backend check ($($check.Label)): '$curlExe -V' exited with code $($result.ExitCode)"
+        }
+        $problems = @(Get-CurlTlsBackendProblems -VersionOutput $result.Output -Active $check.Active)
+        if ($problems.Count -gt 0) {
+            throw "curl TLS backend check failed ($($check.Label)): $($problems -join '; ')"
+        }
+    }
+    Write-BuildInfo "curl TLS backends OK: Schannel is the default, CURL_SSL_BACKEND=openssl selects OpenSSL"
 }
 
 function Install-Proj {

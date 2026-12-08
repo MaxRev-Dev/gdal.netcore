@@ -12,6 +12,7 @@
       "version": "2.7.5"
     },
     {
+      "$comment": "Windows builds curl from the overlay port win/vcpkg-ports/curl (upstream 8.22.0#1 plus our patch, marked port-version 2) and the overlay wins over this override there. When bumping curl, update this override and the overlay together; the Windows build fails if their versions differ.",
       "name": "curl",
       "version": "8.22.0",
       "port-version": 1
@@ -264,7 +265,8 @@
           "name": "curl",
           "features": [
             "tool",
-            "ssl"
+            "ssl",
+            "openssl"
           ]
         },
         "openssl",

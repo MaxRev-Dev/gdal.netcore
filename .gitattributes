@@ -201,3 +201,8 @@
 tests/MaxRev.Gdal.Core.Tests.XUnit/samples-raster/** linguist-vendored
 tests/MaxRev.Gdal.Core.Tests.XUnit/samples-vector/** linguist-vendored
 tests/MaxRev.Gdal.Core.Tests.XUnit/utf8-data/** linguist-vendored
+
+# vcpkg overlay ports are checked out byte for byte (no EOL conversion), as upstream
+# vcpkg does with "* -text", so their LF patches apply on Windows. "text=auto" above
+# would convert them with autocrlf. Keep these files LF.
+win/vcpkg-ports/** -text
