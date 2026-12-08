@@ -1,7 +1,8 @@
 # Exact original DLL names, checked before the -maxrev rename.
 # GDAL still searches SDK_PREFIX via CMAKE_PREFIX_PATH and INCLUDE/LIB.
 # Runtime names cross-checked against the shipped win-x64 native DLL inventory.
-# libkml and libgeotiff are linked statically: no shipped DLL to allow here.
+# libkml is linked statically: no shipped DLL to allow here.
+# libgeotiff is GDAL's internal copy, no longer taken from the SDK.
 libxml2.dll
 spatialite.dll
 freexl.dll
