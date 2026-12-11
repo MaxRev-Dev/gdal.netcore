@@ -32,4 +32,8 @@
   <ItemGroup Condition="!Exists('..\..\win\PeImportRenamer.cs')">
     <Compile Remove="PeImportRenamerTests.cs" />
   </ItemGroup>
+  <!-- This regression exercises the Windows libkml migration only. -->
+  <ItemGroup Condition="!$([MSBuild]::IsOSPlatform(Windows))">
+    <Compile Remove="LibKmlWindowsTests.cs" />
+  </ItemGroup>
 </Project>
