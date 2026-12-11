@@ -1,7 +1,7 @@
 # Exact original DLL names, checked before the -maxrev rename.
 # GDAL still searches SDK_PREFIX via CMAKE_PREFIX_PATH and INCLUDE/LIB.
 # Runtime names cross-checked against the shipped win-x64 native DLL inventory.
-# libkml is linked statically: no shipped DLL to allow here.
+# libkml is linked statically from vcpkg, with vcpkg DLL dependencies.
 # libgeotiff is GDAL's internal copy, no longer taken from the SDK.
 libxml2.dll
 spatialite.dll
@@ -9,8 +9,8 @@ freexl.dll
 hdf.dll
 mfhdf.dll
 xdr.dll
+# Still imported by SDK DLLs; vcpkg uses z.dll, which is not allowed from the SDK.
 zlib.dll
-z.dll
 # SDK transitive libraries can carry the SDK VC runtime rather than the VS copy.
 concrt140.dll
 msvcp140.dll

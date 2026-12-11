@@ -146,6 +146,11 @@ downloads and cached zips are verified against it. `SDK_MIRROR_URL` and `SDK_URL
 can override the download locations. The mirror release is a build dependency,
 separate from project releases.
 
+The remaining SDK dependencies are documented in
+[`win/sdk-allowlist.txt`](win/sdk-allowlist.txt). libkml now comes from vcpkg;
+its static link is checked by the GDAL configure cache guard and its runtime
+dependencies by the Windows package provenance checks.
+
 ## Tests and driver inventories
 
 Test the packages from `nuget/` after building. Use the same architecture,
