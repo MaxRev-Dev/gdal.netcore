@@ -554,8 +554,31 @@ function Reset-GdalSourceBindings {
     Write-BuildInfo "GDAL source bindings were cleaned up"
 }
 
+function Get-GdalOpenExrCMakeEntries {
+    # GDAL's FindOpenEXR module looks for unsuffixed library names. The MSVC
+    # vcpkg ports install versioned import libraries without unversioned aliases.
+    $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
+    "OpenEXR_INCLUDE_DIR:PATH=$vcpkgPrefix/include/OpenEXR"
+    "Imath_INCLUDE_DIR:PATH=$vcpkgPrefix/include/Imath"
+
+    $libraryNames = [ordered]@{
+        OpenEXR_LIBRARY = "OpenEXR"
+        OpenEXR_UTIL_LIBRARY = "OpenEXRUtil"
+        OpenEXR_HALF_LIBRARY = "Imath"
+        OpenEXR_IEX_LIBRARY = "Iex"
+    }
+    foreach ($library in $libraryNames.GetEnumerator()) {
+        $file = @(Get-ChildItem -LiteralPath "$vcpkgPrefix/lib" -File -Filter "$($library.Value)*.lib" |
+            Where-Object Name -Match "^$($library.Value)(-\d+_\d+)?\.lib$")
+        if ($file.Count -ne 1) {
+            throw "Expected one vcpkg import library for $($library.Value) in $vcpkgPrefix/lib, found $($file.Count)."
+        }
+        "$($library.Key):FILEPATH=$vcpkgPrefix/lib/$($file[0].Name)"
+    }
+}
+
 function Confirm-GdalCMakeCache {
-    param([string] $CacheFile)
+    param([string] $CacheFile, [string[]] $OpenExrEntries)
 
     # Fail early if a migrated dependency resolves to the SDK, including any
     # KML entry (also pkg-config results). The DLL check cannot detect SDK
@@ -603,6 +626,32 @@ function Confirm-GdalCMakeCache {
         }
     }
     Write-BuildStep "Verified CMake cache: LIBKML headers and libraries (including minizip and uriparser) point to vcpkg; LIBKML is enabled and internal zlib symbols are renamed"
+
+    # Check additional cache paths from pkg-config or CMake package discovery,
+    # including OpenEXRCore's libdeflate and OpenJPH dependencies.
+    $vcpkgRoot = [IO.Path]::GetFullPath($vcpkgPrefix).Replace('\', '/').TrimEnd('/')
+    foreach ($line in $cacheLines) {
+        if ($line -notmatch '^(?!#|//)[^:=]*(?:OpenEXR|Imath|Deflate|OpenJPH)[^:=]*:[^=]+=(.*)$') { continue }
+        foreach ($value in $Matches[1] -split ';') {
+            if ($value -notmatch '^(?:[A-Za-z]:)?/') { continue }
+            $path = [IO.Path]::GetFullPath($value).Replace('\', '/').TrimEnd('/')
+            if ($path -ne $vcpkgRoot -and -not $path.StartsWith("$vcpkgRoot/", [StringComparison]::OrdinalIgnoreCase)) {
+                throw "CMake resolved an OpenEXR dependency outside the vcpkg install: $line"
+            }
+        }
+    }
+    foreach ($entry in $OpenExrEntries) {
+        if ($entry -notin $cacheLines -or -not (Test-Path -LiteralPath ($entry -split '=', 2)[1])) {
+            throw "CMake did not resolve the required vcpkg dependency: $entry"
+        }
+        Write-BuildInfo $entry
+    }
+    foreach ($option in @("GDAL_USE_OPENEXR", "GDAL_ENABLE_DRIVER_EXR")) {
+        if (-not (Select-String -Path $cacheFile -Pattern "^${option}:BOOL=(ON|TRUE|1)$" -Quiet)) {
+            throw "$option is not a configured BOOL set to ON."
+        }
+    }
+    Write-BuildStep "Verified CMake cache: OpenEXR and Imath point to vcpkg and the EXR driver is enabled"
 }
 
 function Build-Gdal {
@@ -724,12 +773,13 @@ function Build-Gdal {
     # disabling KEA driver as it causes build issues on Windows
     # https://github.com/OSGeo/gdal/blob/3b232ee17d8f3d93bf3535b77fbb436cb9a9c2e0/.github/workflows/windows_build.yml#L178
 
-    # for the same reason, we are disabling OpenEXR
-    # -DOpenEXR_LIBRARY="$env:VCPKG_INSTALLED\lib\OpenEXR-3_2.lib" `
-    # -DOpenEXR_INCLUDE_DIR="$env:VCPKG_INSTALLED\include\OpenEXR" `
-    # -DOpenEXR_UTIL_LIBRARY="$env:VCPKG_INSTALLED\lib\OpenEXRUtil-3_2.lib" `
-    # -DOpenEXR_HALF_LIBRARY="$env:VCPKG_INSTALLED\lib\Imath-3_1.lib" `
-    # -DOpenEXR_IEX_LIBRARY="$env:VCPKG_INSTALLED\lib\Iex-3_2.lib" `
+    $openExrEntries = @(Get-GdalOpenExrCMakeEntries)
+    $openExrArgs = @($openExrEntries | ForEach-Object { "-D$_" })
+    # FindOpenEXR's path-based imported targets omit the vcpkg targets' DLL
+    # usage requirements, including dllimport for Imath's half lookup table.
+    $gdalCxxFlags = "$env:ARCH_FLAGS /DOPENEXR_DLL /DIMATH_DLL"
+    # OpenEXRCore uses vcpkg's libdeflate DLL. Keep GDAL's optional direct
+    # libdeflate support disabled, as in the existing Windows build.
 
     # libgeotiff comes from GDAL's internal copy, as on Linux and macOS, not from
     # the GisInternals SDK (libgeotiff 1.7.1). The vcpkg port is not an option: it
@@ -744,11 +794,14 @@ function Build-Gdal {
     cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "$env:GDAL_SOURCE" `
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
         -DCMAKE_C_FLAGS="$env:ARCH_FLAGS" `
-        -DCMAKE_CXX_FLAGS="$env:ARCH_FLAGS" `
+        -DCMAKE_CXX_FLAGS="$gdalCxxFlags" `
         -DCMAKE_PREFIX_PATH="${env:VCPKG_INSTALLED};${env:SDK_PREFIX}" `
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF `
         -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF `
-        -DGDAL_USE_OPENEXR=OFF `
+        -DGDAL_USE_OPENEXR=ON `
+        -DGDAL_ENABLE_DRIVER_EXR=ON `
+        -DGDAL_USE_DEFLATE=OFF `
+        @openExrArgs `
         -DGDAL_USE_ARCHIVE=ON `
         -DARCHIVE_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DARCHIVE_LIBRARY="$env:VCPKG_INSTALLED\lib\archive.lib" `
@@ -805,7 +858,7 @@ function Build-Gdal {
         -DBUILD_PYTHON_BINDINGS=OFF
     if ($LASTEXITCODE -ne 0) { throw "GDAL CMake configure failed (exit code $LASTEXITCODE)" }
 
-    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt"
+    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt" -OpenExrEntries $openExrEntries
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
@@ -862,6 +915,35 @@ function Confirm-LibKmlDependencyDlls {
         }
     }
     Write-BuildStep "Verified packaged libkml dependencies ($($dllNames -join ", ")) come from vcpkg"
+}
+
+function Confirm-OpenExrDependencyDlls {
+    param([string] $NativeDirectory)
+
+    # Collection follows the PE import chain starting at gdal.dll. Check each
+    # expected runtime against the vcpkg copy before rewriting its imports.
+    $packaged = @(Get-TopLevelPackagedDlls -nativeDir $NativeDirectory)
+    $verified = foreach ($pattern in @(
+            '^OpenEXR(-\d+_\d+)?\.dll$',
+            '^OpenEXRCore(-\d+_\d+)?\.dll$',
+            '^Iex(-\d+_\d+)?\.dll$',
+            '^IlmThread(-\d+_\d+)?\.dll$',
+            '^Imath(-\d+_\d+)?\.dll$',
+            '^openjph(\.\d+\.\d+)?\.dll$',
+            '^(lib)?deflate\.dll$'
+        )) {
+        $dll = @($packaged | Where-Object Name -Match $pattern)
+        if ($dll.Count -ne 1) {
+            throw "Expected one packaged OpenEXR dependency matching $pattern, found $($dll.Count)."
+        }
+        $vcpkgDll = Join-Path "$env:VCPKG_INSTALLED/bin" $dll[0].Name
+        if (-not (Test-Path -LiteralPath $vcpkgDll -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $dll[0].FullName).Hash -ne (Get-FileHash -LiteralPath $vcpkgDll).Hash) {
+            throw "Packaged $($dll[0].Name) is not the vcpkg build. Expected a copy of $vcpkgDll."
+        }
+        $dll[0].Name
+    }
+    Write-BuildStep "Verified packaged OpenEXR dependencies ($($verified -join ', ')) come from vcpkg"
 }
 
 function Build-CsharpBindings {
@@ -945,6 +1027,7 @@ function Build-CsharpBindings {
     Write-BuildStep "Verified packaged libmysql.dll comes from vcpkg"
 
     Confirm-LibKmlDependencyDlls -NativeDirectory $outputPath -ToolsDirectory $toolsOutputPath
+    Confirm-OpenExrDependencyDlls -NativeDirectory $outputPath
 
     # Ship bundled third-party DLLs under unique names (#253). This must run after the
     # vcpkg hash guards above: it rewrites the import tables of the DLLs they compare.
@@ -1405,7 +1488,11 @@ function Write-GdalFormats {
     
     Set-Location "$env:GDAL_INSTALL_DIR\bin" 
     try {
-        (& .\gdalinfo.exe --formats) | Set-Content $formats_path\gdal-formats-win-raster.txt -Force
+        $rasterFormats = & .\gdalinfo.exe --formats
+        if ($LASTEXITCODE -ne 0 -or -not ($rasterFormats -match '^\s+EXR\s+-raster-')) {
+            throw "gdalinfo --formats failed or did not report the required EXR driver (exit code $LASTEXITCODE)."
+        }
+        $rasterFormats | Set-Content $formats_path\gdal-formats-win-raster.txt -Force
         (& .\ogrinfo.exe --formats) | Set-Content $formats_path\gdal-formats-win-vector.txt -Force
 
         # Fix windows style paths in gdal-config
