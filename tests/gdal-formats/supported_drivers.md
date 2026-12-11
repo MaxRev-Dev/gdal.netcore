@@ -71,7 +71,7 @@ Combining these abbreviations, you get:
 | ESAT            | rov            | rov             | rov            | ✗              | ✗               | ✗              |
 | ESRIC           | rov            | rov             | rov            | ✗              | ✗               | ✗              |
 | ESRIJSON        | ✗              | ✗               | ✗              | rov            | rov             | rov            |
-| EXR             | rw+vs          | rw+vs           | ✗              | ✗              | ✗               | ✗              |
+| EXR             | rw+vs          | rw+vs           | rw+vs          | ✗              | ✗               | ✗              |
 | Elasticsearch   | ✗              | ✗               | ✗              | rw+            | rw+             | rw+            |
 | FAST            | rov            | rov             | rov            | ✗              | ✗               | ✗              |
 | FITS            | rw+            | rw+             | rw+            | rw+            | rw+             | rw+            |

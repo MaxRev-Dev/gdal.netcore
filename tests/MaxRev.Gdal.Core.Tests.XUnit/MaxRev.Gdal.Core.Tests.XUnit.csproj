@@ -32,8 +32,8 @@
   <ItemGroup Condition="!Exists('..\..\win\PeImportRenamer.cs')">
     <Compile Remove="PeImportRenamerTests.cs" />
   </ItemGroup>
-  <!-- This regression exercises the Windows libkml migration only. -->
+  <!-- These round trips exercise drivers built from vcpkg on Windows. -->
   <ItemGroup Condition="!$([MSBuild]::IsOSPlatform(Windows))">
-    <Compile Remove="LibKmlWindowsTests.cs" />
+    <Compile Remove="LibKmlWindowsTests.cs;OpenExrWindowsTests.cs" />
   </ItemGroup>
 </Project>

@@ -295,6 +295,7 @@
           "platform": "windows"
         },
         "cfitsio",
+        "openexr",
         {
           "name": "hdf5",
           "features": [
