@@ -834,6 +834,36 @@ function Build-GenerateProjectFiles {
     Write-BuildStep "Done generating project files"
 }
 
+function Confirm-LibKmlDependencyDlls {
+    param([string] $NativeDirectory, [string] $ToolsDirectory)
+
+    # Static libkml links against the uriparser import library, but the MSVC
+    # linker can discard code that uses it. Require uriparser.dll only if a
+    # packaged PE actually imports it (or if it was collected regardless).
+    Import-PeImportRenamer
+    $dllNames = @("minizip.dll", "libexpat.dll", "z.dll")
+    $uriImporter = Get-PackagedPeFiles -directories @($NativeDirectory, $ToolsDirectory) |
+        Where-Object { "uriparser.dll" -in [GdalNetcore.Build.PeImportRenamer]::GetImportedDllNames($_.FullName) } |
+        Select-Object -First 1
+    if ($uriImporter -or (Test-Path -LiteralPath (Join-Path $NativeDirectory "uriparser.dll"))) {
+        $dllNames += "uriparser.dll"
+    }
+    else {
+        Write-BuildInfo "No packaged PE imports uriparser.dll; no runtime DLL is needed"
+    }
+
+    # Refuse any fallback to SDK or system copies before import renaming.
+    foreach ($dllName in $dllNames) {
+        $vcpkgDll = "$env:VCPKG_INSTALLED\bin\$dllName"
+        $packagedDll = Join-Path $NativeDirectory $dllName
+        if (-not (Test-Path -LiteralPath $vcpkgDll) -or -not (Test-Path -LiteralPath $packagedDll) -or
+            (Get-FileHash -LiteralPath $packagedDll).Hash -ne (Get-FileHash -LiteralPath $vcpkgDll).Hash) {
+            throw "Packaged $dllName is not the vcpkg build. Expected a copy of $vcpkgDll."
+        }
+    }
+    Write-BuildStep "Verified packaged libkml dependencies ($($dllNames -join ", ")) come from vcpkg"
+}
+
 function Build-CsharpBindings {
     param (
         [bool] $isDebug = $false,
@@ -914,17 +944,7 @@ function Build-CsharpBindings {
     }
     Write-BuildStep "Verified packaged libmysql.dll comes from vcpkg"
 
-    # libkml itself is static. Its imported dependencies must all be shipped
-    # from vcpkg, never collected from the SDK fallback or a system copy.
-    foreach ($dllName in @("minizip.dll", "uriparser.dll", "libexpat.dll", "z.dll")) {
-        $vcpkgDll = "$env:VCPKG_INSTALLED\bin\$dllName"
-        $packagedDll = Join-Path "$outputPath" $dllName
-        if (-not (Test-Path $vcpkgDll) -or -not (Test-Path $packagedDll) -or
-            (Get-FileHash $packagedDll).Hash -ne (Get-FileHash $vcpkgDll).Hash) {
-            throw "Packaged $dllName is not the vcpkg build. Expected a copy of $vcpkgDll."
-        }
-    }
-    Write-BuildStep "Verified packaged libkml dependencies (minizip, uriparser, Expat and zlib) come from vcpkg"
+    Confirm-LibKmlDependencyDlls -NativeDirectory $outputPath -ToolsDirectory $toolsOutputPath
 
     # Ship bundled third-party DLLs under unique names (#253). This must run after the
     # vcpkg hash guards above: it rewrites the import tables of the DLLs they compare.

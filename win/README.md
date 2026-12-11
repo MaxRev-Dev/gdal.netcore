@@ -39,9 +39,9 @@ On Windows only, `vcpkg-ports/` holds overlay ports that win over the shared man
 `overrides` (currently a patched `curl`, see `vcpkg-ports/curl/portfile.cmake`).
 
 The Windows LIBKML driver uses the static vcpkg libkml port, not the SDK.
-Its minizip and uriparser DLLs are collected alongside the existing vcpkg Expat
-and zlib DLLs. GDAL keeps its internal zlib and minizip implementations with
-renamed symbols; SDK DLLs that already import `zlib.dll` retain that dependency
+Its minizip DLL is collected alongside the existing vcpkg Expat and zlib DLLs;
+uriparser is collected only if retained as a PE import by the static link. GDAL
+keeps its internal zlib and minizip implementations with renamed symbols; SDK DLLs that already import `zlib.dll` retain that dependency
 (separate from vcpkg's `z.dll`). The configure cache guard checks all LIBKML
 paths, and packaging verifies the dependency DLLs against the vcpkg installation
 before renaming imports.
