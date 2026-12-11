@@ -290,6 +290,10 @@
         },
         "libpq",
         "xerces-c",
+        {
+          "name": "libkml",
+          "platform": "windows"
+        },
         "cfitsio",
         {
           "name": "hdf5",

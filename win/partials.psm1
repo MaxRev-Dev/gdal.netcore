@@ -554,6 +554,57 @@ function Reset-GdalSourceBindings {
     Write-BuildInfo "GDAL source bindings were cleaned up"
 }
 
+function Confirm-GdalCMakeCache {
+    param([string] $CacheFile)
+
+    # Fail early if a migrated dependency resolves to the SDK, including any
+    # KML entry (also pkg-config results). The DLL check cannot detect SDK
+    # headers or static libkml/libgeotiff libraries.
+    if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
+        throw "CMakeCache.txt not found at $cacheFile"
+    }
+    $leaked = Select-String -Path $cacheFile -Pattern "^(?:(?:HDF5|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB)|[^:=]*KML)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
+        Where-Object { $_.Line -notmatch "^#" }
+    if ($leaked) {
+        $leaked | ForEach-Object { Write-BuildError $_.Line }
+        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces/GeoTIFF/KML/Expat/ZLIB path from the SDK."
+    }
+    # GDAL's option() turns the -D value into a typed BOOL entry; requiring the
+    # type proves GDAL consumed the option, not just that we passed it.
+    if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL:BOOL=(ON|TRUE|1)$" -Quiet)) {
+        throw "GDAL_USE_GEOTIFF_INTERNAL is not a configured BOOL set to ON: GDAL would link an external libgeotiff."
+    }
+    Write-BuildStep "Verified CMake cache: HDF5/netCDF/CFITSIO/Xerces point to vcpkg; GDAL_USE_GEOTIFF_INTERNAL is ON and no GeoTIFF entry comes from the SDK"
+
+    # The MSVC port is static. Check the actual cache paths rather than relying
+    # on DLL collection to detect an SDK libkml fallback. Normalize separators
+    # because CMake stores Windows paths with forward slashes.
+    $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
+    $cacheLines = @(Get-Content -LiteralPath $cacheFile | ForEach-Object { $_.Replace('\', '/') })
+    foreach ($entry in @(
+            "LIBKML_INCLUDE_DIR:PATH=$vcpkgPrefix/include",
+            "LIBKML_BASE_LIBRARY:FILEPATH=$vcpkgPrefix/lib/kmlbase.lib",
+            "LIBKML_DOM_LIBRARY:FILEPATH=$vcpkgPrefix/lib/kmldom.lib",
+            "LIBKML_ENGINE_LIBRARY:FILEPATH=$vcpkgPrefix/lib/kmlengine.lib",
+            "LIBKML_MINIZIP_LIBRARY:FILEPATH=$vcpkgPrefix/lib/minizip.lib",
+            "LIBKML_URIPARSER_LIBRARY:FILEPATH=$vcpkgPrefix/lib/uriparser.lib",
+            "EXPAT_DIR:PATH=$vcpkgPrefix/share/expat",
+            "ZLIB_INCLUDE_DIR:PATH=$vcpkgPrefix/include",
+            "ZLIB_LIBRARY_RELEASE:FILEPATH=$vcpkgPrefix/lib/z.lib"
+        )) {
+        if ($entry -notin $cacheLines -or -not (Test-Path -LiteralPath ($entry -split '=', 2)[1])) {
+            throw "CMake did not resolve the required vcpkg dependency: $entry"
+        }
+        Write-BuildInfo $entry
+    }
+    foreach ($option in @("GDAL_USE_LIBKML", "GDAL_USE_EXPAT", "GDAL_USE_ZLIB", "GDAL_USE_ZLIB_INTERNAL", "RENAME_INTERNAL_ZLIB_SYMBOLS")) {
+        if (-not (Select-String -Path $cacheFile -Pattern "^${option}:BOOL=(ON|TRUE|1)$" -Quiet)) {
+            throw "$option is not a configured BOOL set to ON."
+        }
+    }
+    Write-BuildStep "Verified CMake cache: LIBKML headers and libraries (including minizip and uriparser) point to vcpkg; LIBKML is enabled and internal zlib symbols are renamed"
+}
+
 function Build-Gdal {
     param (
         [bool] $cleanGdalBuild = $true,
@@ -685,6 +736,11 @@ function Build-Gdal {
     # depends on vcpkg's proj, while GDAL links our own PROJ build. GeoTIFF lookup
     # is disabled to keep SDK GeoTIFF_* entries out of the cache, so the leak
     # check below stays meaningful.
+    # vcpkg's MSVC libkml port is static, with dynamic minizip, uriparser,
+    # Expat and zlib dependencies. Pin all FindLibKML paths (including its
+    # helpers) to vcpkg and reuse the existing vcpkg Expat and zlib DLLs.
+    # Keep GDAL's internal zlib symbols renamed and its cpl_* minizip symbols
+    # isolated from libkml's external dependencies.
     cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "$env:GDAL_SOURCE" `
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
         -DCMAKE_C_FLAGS="$env:ARCH_FLAGS" `
@@ -725,7 +781,20 @@ function Build-Gdal {
         -DGDAL_USE_CFITSIO=ON `
         -DGDAL_USE_MYSQL=ON `
         -DGDAL_USE_KEA=OFF `
+        -DGDAL_USE_LIBKML=ON `
+        -DLIBKML_INCLUDE_DIR:PATH="$env:VCPKG_INSTALLED\include" `
+        -DLIBKML_BASE_LIBRARY:FILEPATH="$env:VCPKG_INSTALLED\lib\kmlbase.lib" `
+        -DLIBKML_DOM_LIBRARY:FILEPATH="$env:VCPKG_INSTALLED\lib\kmldom.lib" `
+        -DLIBKML_ENGINE_LIBRARY:FILEPATH="$env:VCPKG_INSTALLED\lib\kmlengine.lib" `
+        -DLIBKML_MINIZIP_LIBRARY:FILEPATH="$env:VCPKG_INSTALLED\lib\minizip.lib" `
+        -DLIBKML_URIPARSER_LIBRARY:FILEPATH="$env:VCPKG_INSTALLED\lib\uriparser.lib" `
+        -DGDAL_USE_EXPAT=ON `
+        -DEXPAT_DIR:PATH="$env:VCPKG_INSTALLED\share\expat" `
+        -DGDAL_USE_ZLIB=ON `
+        -DZLIB_INCLUDE_DIR:PATH="$env:VCPKG_INSTALLED\include" `
+        -DZLIB_LIBRARY_RELEASE:FILEPATH="$env:VCPKG_INSTALLED\lib\z.lib" `
         -DGDAL_USE_ZLIB_INTERNAL=ON `
+        -DRENAME_INTERNAL_ZLIB_SYMBOLS=ON `
         -DGDAL_USE_GEOTIFF_INTERNAL=ON `
         -DCMAKE_DISABLE_FIND_PACKAGE_GeoTIFF=ON `
         -DGDAL_CSHARP_APPS=ON `
@@ -736,26 +805,7 @@ function Build-Gdal {
         -DBUILD_PYTHON_BINDINGS=OFF
     if ($LASTEXITCODE -ne 0) { throw "GDAL CMake configure failed (exit code $LASTEXITCODE)" }
 
-    # Fail early if CMake resolved any HDF5, netCDF, CFITSIO, Xerces or GeoTIFF
-    # path from the SDK. Catches mixed-ABI configurations that the DLL assertions
-    # alone cannot detect (e.g. SDK headers with vcpkg libraries). libgeotiff is
-    # linked statically, so the packaged-DLL check cannot see it at all.
-    $cacheFile = "$env:GdalCmakeBuild\CMakeCache.txt"
-    if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
-        throw "CMakeCache.txt not found at $cacheFile"
-    }
-    $leaked = Select-String -Path $cacheFile -Pattern "^(HDF5|netCDF|CFITSIO|XercesC|GeoTIFF).*=.*$([regex]::Escape($env:SDK))" |
-        Where-Object { $_.Line -notmatch "^#" }
-    if ($leaked) {
-        $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces/GeoTIFF path from the SDK."
-    }
-    # GDAL's option() turns the -D value into a typed BOOL entry; requiring the
-    # type proves GDAL consumed the option, not just that we passed it.
-    if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL:BOOL=(ON|TRUE|1)$" -Quiet)) {
-        throw "GDAL_USE_GEOTIFF_INTERNAL is not a configured BOOL set to ON: GDAL would link an external libgeotiff."
-    }
-    Write-BuildStep "Verified CMake cache: HDF5/netCDF/CFITSIO/Xerces point to vcpkg; GDAL_USE_GEOTIFF_INTERNAL is ON and no GeoTIFF entry comes from the SDK"
+    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt"
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
@@ -863,6 +913,18 @@ function Build-CsharpBindings {
         throw "Packaged libmysql.dll is not the vcpkg build. Expected a copy of $vcpkgMysql (see #245)."
     }
     Write-BuildStep "Verified packaged libmysql.dll comes from vcpkg"
+
+    # libkml itself is static. Its imported dependencies must all be shipped
+    # from vcpkg, never collected from the SDK fallback or a system copy.
+    foreach ($dllName in @("minizip.dll", "uriparser.dll", "libexpat.dll", "z.dll")) {
+        $vcpkgDll = "$env:VCPKG_INSTALLED\bin\$dllName"
+        $packagedDll = Join-Path "$outputPath" $dllName
+        if (-not (Test-Path $vcpkgDll) -or -not (Test-Path $packagedDll) -or
+            (Get-FileHash $packagedDll).Hash -ne (Get-FileHash $vcpkgDll).Hash) {
+            throw "Packaged $dllName is not the vcpkg build. Expected a copy of $vcpkgDll."
+        }
+    }
+    Write-BuildStep "Verified packaged libkml dependencies (minizip, uriparser, Expat and zlib) come from vcpkg"
 
     # Ship bundled third-party DLLs under unique names (#253). This must run after the
     # vcpkg hash guards above: it rewrites the import tables of the DLLs they compare.
