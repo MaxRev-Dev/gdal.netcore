@@ -26,9 +26,13 @@ force: $(addsuffix -force, $(TARGETS))
 	@echo "$(TARGET_PREFIX) Manifest mode owns package inventory; use 'make -f vcpkg-makefile' to install declared features."
 
 pull:
+	@# CI restores the installed tree without the Git checkout.
 	@if [ ! -d "$(VCPKG_ROOT)/.git" ]; then \
-		rm -rf "$(VCPKG_ROOT)" 2>/dev/null || true; \
-		git clone $(VCPKG_REPO) $(VCPKG_ROOT); \
+		mkdir -p "$(VCPKG_ROOT)" && \
+		checkout=$$(mktemp -d "$(VCPKG_ROOT)/.clone.XXXXXX") && \
+		trap 'rm -rf "$$checkout"' EXIT && \
+		git clone --no-checkout "$(VCPKG_REPO)" "$$checkout" && \
+		mv "$$checkout/.git" "$(VCPKG_ROOT)/.git" || exit $$?; \
 	fi;
 	@cd $(VCPKG_ROOT) && git fetch origin 'refs/tags/*:refs/tags/*' --force
 	@cd $(VCPKG_ROOT) && git reset --hard
@@ -131,12 +135,18 @@ install_packages: sync_manifest_lock_to_install_root
 			"clang=$$(clang --version 2>/dev/null | head -n 1)"; \
 		shasum -a 256 \
 			'$(ROOT_DIR)/shared/GdalCore.opt' \
+			'$(ROOT_DIR)/osx/RID.opt' \
 			'$(ROOT_DIR)/osx/vcpkg-makefile' \
-			'$(ROOT_DIR)/shared/vcpkg.json' \
 			'$(ROOT_DIR)/shared/vcpkg-configuration.json' \
 			'$(ROOT_DIR)/shared/vcpkg-lock.json'; \
+		if [ -n "$$VCPKG_MANIFEST_HASH" ]; then \
+			printf 'vcpkg-manifest=%s\n' "$$VCPKG_MANIFEST_HASH"; \
+		else \
+			shasum -a 256 '$(ROOT_DIR)/shared/vcpkg.json'; \
+		fi; \
 	} | shasum -a 256 | awk '{print $$1}' )"; \
 	if [ -f '$(VCPKG_STATE_STAMP)' ] && \
+	   [ -f '$(VCPKG_ROOT)/installed/vcpkg/status' ] && \
 	   [ -d '$(VCPKG_ROOT)/installed/$(VCPKG_RID)' ] && \
 	   [ -d '$(VCPKG_ROOT)/installed/$(VCPKG_RID)-dynamic' ] && \
 	   [ "$$(cat '$(VCPKG_STATE_STAMP)')" = "$$current_signature" ]; then \

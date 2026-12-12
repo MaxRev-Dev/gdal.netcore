@@ -90,11 +90,16 @@ function Get-WindowsBuildSignature {
         "$root\win\partials.psm1",
         "$root\win\vc-runtime.ps1",
         "$root\win\vcpkg-makefile.vc",
-        "$root\shared\vcpkg.json",
         "$root\shared\vcpkg-configuration.json",
         "$root\shared\vcpkg-lock.json",
         "$root\shared\patch\CMakeLists.txt.patch"
     ) + $overlayPortFiles)
+
+    $manifestInput = if ($env:VCPKG_MANIFEST_HASH) {
+        "vcpkg-manifest=$env:VCPKG_MANIFEST_HASH"
+    } else {
+        Get-FileSignatures -Paths @("$root\shared\vcpkg.json")
+    }
 
     switch ($Component) {
         "vcpkg" {
@@ -123,7 +128,7 @@ function Get-WindowsBuildSignature {
         }
     }
 
-    return (@($componentData) + @($commonInputs)) -join "`n"
+    return (@($componentData) + @($commonInputs) + @($manifestInput)) -join "`n"
 }
 
 function Test-WindowsBuildReuse {

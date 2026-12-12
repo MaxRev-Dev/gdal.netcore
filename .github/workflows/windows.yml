@@ -50,6 +50,14 @@ jobs:
           api-user-github: ${{ secrets.API_USER_GITHUB }}
           shell: pwsh
 
+      - name: Hash Windows vcpkg manifest inputs
+        id: vcpkg-manifest
+        shell: pwsh
+        run: |
+          $hash = python ../shared/scripts/vcpkg-manifest.py --hash ../shared/vcpkg.json windows-dynamic
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "hash=$hash" >> $env:GITHUB_OUTPUT
+
       # Layer 1: VCPKG binary cache
       - name: Cache VCPKG packages
         id: cache-vcpkg
@@ -57,7 +65,7 @@ jobs:
         with:
           path: |
             vcpkg-archives/
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('shared/GdalCore.opt', 'win/install.ps1', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg.json', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
+          key: vcpkg-${{ runner.os }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('shared/GdalCore.opt', 'win/install.ps1', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
           restore-keys: |
             vcpkg-${{ runner.os }}-
 
@@ -98,7 +106,7 @@ jobs:
             !build-win/vcpkg/packages/
           # No restore-keys on purpose: see macos.yml. Restoring build outputs
           # by prefix mixes them with a different vcpkg baseline.
-          key: builds-${{ runner.os }}-${{ hashFiles('shared/swig.lock', 'shared/GdalCore.opt', 'win/install.ps1', 'win/functions.psm1', 'win/partials.psm1', 'win/vc-runtime.ps1', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg.json', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
+          key: builds-${{ runner.os }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('shared/swig.lock', 'shared/GdalCore.opt', 'shared/patch/CMakeLists.txt.patch', 'win/install.ps1', 'win/functions.psm1', 'win/partials.psm1', 'win/vc-runtime.ps1', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
 
       # Layer 4: .NET SDK packages
       - name: Cache .NET packages
@@ -117,6 +125,9 @@ jobs:
 
       - name: Compile GDAL and create packages
         id: compile-source
+        shell: pwsh
+        env:
+          VCPKG_MANIFEST_HASH: ${{ steps.vcpkg-manifest.outputs.hash }}
         run: |
           git config --system core.longpaths true
           $maxAttempts = 5
