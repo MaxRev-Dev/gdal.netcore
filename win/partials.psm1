@@ -894,16 +894,68 @@ function Build-GenerateProjectFiles {
         [bool] $preRelease = $false
     )
     Set-GdalVariables
-    Set-Location "$PSScriptRoot/../unix"
-    $vcpkgInstalled = Get-PathRelative -inputPath:$env:VCPKG_INSTALLED_PKGCONFIG -relativePath:"../build-win"
-    $geosVersion = (& $env:GitBash -c "make -f generate-projects-makefile get-version IN_FILE=$("$vcpkgInstalled/geos.pc")")
+    $geosPc = Join-Path $env:VCPKG_INSTALLED_PKGCONFIG 'geos.pc'
+    $versionLines = @(Select-String -LiteralPath $geosPc -Pattern '^[ \t]*Version[ \t]*:(.*)$' -ErrorAction Stop)
+    if ($versionLines.Count -ne 1) {
+        throw "Expected exactly one Version field in $geosPc, found $($versionLines.Count)."
+    }
+    $geosVersion = $versionLines[0].Matches[0].Groups[1].Value.Trim()
+    if ($geosVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:(?:[a-z]|[-+][a-z0-9])[a-z0-9]*(?:[.+-][a-z0-9]+)*)?$') {
+        throw "Invalid GEOS version '$geosVersion' in $geosPc."
+    }
 
     $preReleaseVal = if ($preRelease) { "true" } else { "false" }
 
     # generate project files for C# bindings
+    Set-Location "$PSScriptRoot/../unix"
     Write-BuildStep "Generating project files for GDAL C# bindings"
     exec { & $env:GitBash -c "make -f generate-projects-makefile CAT_NAME=win RUNTIME_PACKAGE_PARTIAL=WindowsRuntime TARGET_OS=win BUILD_NUMBER_TAIL=$packageVersion GEOS_VERSION=$geosVersion BUILD_ARCH=$env:CMAKE_ARCHITECTURE PRERELEASE=$preReleaseVal" }
-    Write-BuildStep "Done generating project files"
+    Confirm-WindowsPackageVersions -GeosVersion $geosVersion
+}
+
+function Confirm-WindowsPackageVersions {
+    param([string] $GeosVersion)
+
+    $versions = [ordered]@{ GDAL = $env:GDAL_VERSION; PROJ = $env:PROJ_VERSION; GEOS = $GeosVersion }
+    $targetPath = "$PSScriptRoot/../shared/bundle/targets/win.opt"
+    $targetOptions = Get-Content -LiteralPath $targetPath -ErrorAction Stop
+    foreach ($dependency in $versions.Keys) {
+        $version = $versions[$dependency]
+        $entries = @($targetOptions -clike "${dependency}_VERSION=*")
+        if (-not $version -or $entries.Count -ne 1 -or $entries[0] -cne "${dependency}_VERSION=$version") {
+            throw "Expected ${dependency}_VERSION=$version in $targetPath."
+        }
+    }
+
+    $descriptionDependencies = [ordered]@{
+        'windowsruntime' = $versions.Keys
+        'cli.win' = @('GDAL')
+        'loader' = @('GDAL')
+    }
+    foreach ($name in $descriptionDependencies.Keys) {
+        $projectPath = "$PSScriptRoot/../package-build/gdalcore.$name.final.csproj"
+        $project = [xml](Get-Content -LiteralPath $projectPath -Raw -ErrorAction Stop)
+        $description = $project.SelectSingleNode('/Project/PropertyGroup/Description').InnerText
+        if ($description -match '\b[\w.-]+[ \t]+\(\s*\)') {
+            throw "Empty dependency version '$($Matches[0])' in $projectPath."
+        }
+        foreach ($dependency in $descriptionDependencies[$name]) {
+            $expected = "$dependency ($($versions[$dependency]))"
+            if ($description -cnotmatch "\b$([regex]::Escape($expected))") {
+                throw "Expected $expected in the description of $projectPath."
+            }
+        }
+
+        $releaseNotes = $project.SelectSingleNode('/Project/PropertyGroup/PackageReleaseNotes').InnerText
+        $noteLines = $releaseNotes -split '\r?\n' | ForEach-Object { $_.Trim() }
+        foreach ($dependency in $versions.Keys) {
+            $expected = "- $dependency $($versions[$dependency])"
+            if ($noteLines -cnotcontains $expected) {
+                throw "Expected '$expected' in the release notes of $projectPath."
+            }
+        }
+    }
+    Write-BuildStep "Verified Windows runtime package metadata: GEOS ($GeosVersion)"
 }
 
 function Confirm-LibKmlDependencyDlls {
