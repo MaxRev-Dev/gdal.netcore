@@ -85,7 +85,7 @@ jobs:
             build-win/downloads/release-1930-x64-dev.zip
           key: gis-sdk-${{ runner.os }}-release-1930-x64-dev
 
-      # Layer 3: Build outputs (PROJ, GDAL, VCPKG installed)
+      # Layer 3: Build outputs (GDAL, VCPKG installed)
       # Keep this cache narrow enough that the separate VCPKG archive cache
       # is less likely to be evicted. Source clones and downloads are rebuilt
       # on demand, but the installed outputs/state stamps stay reusable.
@@ -98,7 +98,6 @@ jobs:
           path: |
             build-win/.build-state-*.txt
             build-win/gdal-build/
-            build-win/proj-build/
             build-win/gdal-cmake-temp/swig/csharp/
             build-win/vcpkg/
             !build-win/vcpkg/buildtrees/
@@ -106,7 +105,7 @@ jobs:
             !build-win/vcpkg/packages/
           # No restore-keys on purpose: see macos.yml. Restoring build outputs
           # by prefix mixes them with a different vcpkg baseline.
-          key: builds-${{ runner.os }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('shared/swig.lock', 'shared/GdalCore.opt', 'shared/patch/CMakeLists.txt.patch', 'win/install.ps1', 'win/functions.psm1', 'win/partials.psm1', 'win/vc-runtime.ps1', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
+          key: builds-${{ runner.os }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('shared/swig.lock', 'shared/GdalCore.opt', 'shared/patch/CMakeLists.txt.patch', 'win/install.ps1', 'win/functions.psm1', 'win/partials.psm1', 'win/vc-runtime.ps1', 'win/spatialite-proj-db.patch', 'win/vcpkg-makefile.vc', 'win/vcpkg-ports/**', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
 
       # Layer 4: .NET SDK packages
       - name: Cache .NET packages

@@ -4,9 +4,6 @@
 # libkml is linked statically from vcpkg, with vcpkg DLL dependencies.
 # OpenEXR and its runtime dependencies come from vcpkg.
 # libgeotiff is GDAL's internal copy, no longer taken from the SDK.
-libxml2.dll
-spatialite.dll
-freexl.dll
 hdf.dll
 mfhdf.dll
 xdr.dll

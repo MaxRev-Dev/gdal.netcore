@@ -2,6 +2,7 @@
 """Compile and run the native contract solely against an extracted bundle."""
 import json
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,35 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+
+
+def test_windows_proj_download(command, cwd, env):
+    payload = b'PROJ network contract\n'
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes 0-{len(payload) - 1}/{len(payload)}')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    download_dir = cwd / 'proj-downloads'
+    env['PROJ_USER_WRITABLE_DIRECTORY'] = str(download_dir)
+    env['NO_PROXY'] = '127.0.0.1'
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}/network-probe.txt'
+            subprocess.run([*command, url], cwd=cwd, env=env, check=True, timeout=300)
+            if (download_dir / 'network-probe.txt').read_bytes() != payload:
+                raise ValueError('PROJ network probe downloaded unexpected bytes')
+            print('PROJ downloaded a file through curl')
+        finally:
+            server.shutdown()
+            thread.join()
 
 archive = Path(sys.argv[1]).resolve()
 source = Path(__file__).resolve().parents[2] / 'tests/native-bundle/contract.c'
@@ -66,5 +96,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise ValueError(f'Unresolved bundle dependency in {dependencies}')
         if not expected.issubset(dependencies):
             raise ValueError(f'Link dependencies {dependencies} do not include {expected}')
-    subprocess.run([str(exe), manifest['gdalVersion'], manifest['projVersion']],
-                   cwd=root, env=env, check=True, timeout=300)
+    command = [str(exe), manifest['gdalVersion'], manifest['projVersion']]
+    if rid.startswith('win-'):
+        test_windows_proj_download(command, root, env)
+    else:
+        subprocess.run(command, cwd=root, env=env, check=True, timeout=300)

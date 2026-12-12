@@ -46,6 +46,14 @@ keeps its internal zlib and minizip implementations with renamed symbols; SDK DL
 paths, and packaging verifies the dependency DLLs against the vcpkg installation
 before renaming imports.
 
+The Windows manifest supplies SpatiaLite, FreeXL and LibXml2. The vcpkg PROJ
+port replaces the standalone Windows PROJ build and retains curl and TIFF
+support. GDAL and SpatiaLite link that same build. The Windows build checks
+its version against `PROJ_VERSION` in `shared/GdalCore.opt`, which also pins
+Linux and macOS. The package includes the matching `proj.db`, and the SQLite
+driver gives SpatiaLite the database path selected by GDAL. Packaging checks
+both PE import tables and requires exactly one renamed PROJ DLL in the NuGet package.
+
 ### Building: (in PowerShell)
 
 1. Call `./install.ps1` to install all required packages and tools. <br/>
@@ -53,8 +61,7 @@ Possible options:
    ```powershell
     [bool] $cleanGdalBuild = $true,  # clean gdal-build folder (output) before build
     [bool] $cleanGdalIntermediate = $true, # clean gdal-cmake-temp (cache) folder
-    [bool] $cleanProjBuild = $true, # clean proj-build folder (output) before build    
-    [bool] $cleanProjIntermediate = $true, # clean proj-cmake-temp (cache) folder
+    [bool] $cleanProjBuild = $true, # clean proj-build before staging PROJ files from vcpkg
     [bool] $bootstrapVcpkg = $true, # bootstrap VCPKG from scratch
     [bool] $installVcpkgPackages = $true, # install VCPKG packages
     [bool] $isDebug = $false # build debug version of packages
@@ -63,11 +70,11 @@ Possible options:
    ```powershell 
    ./install.ps1 -cleanGdalBuild:$true -cleanGdalIntermediate:$true -isDebug:$true
    ```
-This will install all required VCPKG packages and tools, build GDAL and PROJ, and build runtime and core packages.
+This will install all required vcpkg packages and tools, build GDAL, and build runtime and core packages.
 
 Native builds default to the logical processor count. Set the `CMAKE_PARALLEL_JOBS` environment variable to a positive integer before running `install.ps1` to override it. Vcpkg uses the same count unless `VCPKG_MAX_CONCURRENCY` is already set separately.
 
-On CI, cache-warm runs restore the VCPKG archive cache separately from the Windows build-output cache. When the manifest/build inputs match, the build-state stamps allow the workflow to reuse cached VCPKG, PROJ, and GDAL outputs instead of recompiling them from scratch.
+On CI, cache-warm runs restore the vcpkg archive cache separately from the Windows build-output cache. When the manifest and build inputs match, the build-state stamps allow the workflow to reuse cached vcpkg and GDAL outputs.
 
 #### GisInternals SDK mirror
 

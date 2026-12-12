@@ -53,7 +53,20 @@ def make_bundle(args):
         bundle = Path(temp)
         native_prefix = f'runtimes/{args.rid}/native/'
         with zipfile.ZipFile(runtime[0]) as archive:
-            for name in archive.namelist():
+            entries = archive.namelist()
+            if os_name == 'win':
+                proj_dlls = [name for name in entries
+                             if re.fullmatch(r'(?:lib)?proj.*\.dll', Path(name).name, re.IGNORECASE)]
+                proj_dll = f"proj_{config['PROJ_VERSION'].split('.')[0]}-maxrev.dll"
+                if proj_dlls != [native_prefix + proj_dll]:
+                    raise ValueError(f'Expected one renamed PROJ DLL at the native root, found {proj_dlls}')
+                proj_dbs = [name for name in entries if Path(name).name.lower() == 'proj.db']
+                if proj_dbs != [native_prefix + 'maxrev.gdal.core.libshared/proj.db']:
+                    raise ValueError(f'Expected one packaged PROJ database, found {proj_dbs}')
+                if archive.read(proj_dbs[0]) != (args.proj_prefix / 'share/proj/proj.db').read_bytes():
+                    raise ValueError('Packaged PROJ database differs from the staged vcpkg database')
+                print(f'Windows NuGet PROJ check passed: {proj_dll} and one matching proj.db')
+            for name in entries:
                 if not name.startswith(native_prefix) or name.endswith('/'):
                     continue
                 rel = name[len(native_prefix):]
@@ -86,13 +99,10 @@ def make_bundle(args):
             if len(gdal_libs) != 1:
                 raise ValueError(f'Expected one GDAL import library, found {gdal_libs}')
             shutil.copyfile(gdal_libs[0], lib / 'gdal.lib')
-            proj_dlls = list(lib.glob('proj*-maxrev.dll'))
-            if len(proj_dlls) != 1:
-                raise ValueError(f'Expected one renamed PROJ DLL, found {proj_dlls}')
             # The NuGet copy has its PE names rewritten; dumpbin can reject its
             # relocated export-name RVA. Exported symbols come from the original
             # installed DLL, while the generated import library targets the copy.
-            original = args.proj_prefix / 'bin' / proj_dlls[0].name.replace('-maxrev.dll', '.dll')
+            original = args.proj_prefix / 'bin' / proj_dll.replace('-maxrev.dll', '.dll')
             if not original.is_file():
                 raise ValueError(f'Original PROJ DLL missing: {original}')
             result = subprocess.run(['dumpbin', '/exports', str(original)],
@@ -104,7 +114,7 @@ def make_bundle(args):
             if not symbols:
                 raise ValueError('No PROJ DLL exports found')
             definition = bundle / 'proj.def'
-            definition.write_text('LIBRARY ' + proj_dlls[0].name + '\nEXPORTS\n' + '\n'.join(symbols) + '\n')
+            definition.write_text('LIBRARY ' + proj_dll + '\nEXPORTS\n' + '\n'.join(symbols) + '\n')
             subprocess.run(['lib', '/nologo', '/machine:x64', '/def:' + str(definition), '/out:' + str(lib / 'proj.lib')], check=True)
             definition.unlink()
             (lib / 'proj.exp').unlink(missing_ok=True)
@@ -118,7 +128,10 @@ def make_bundle(args):
                 if len(matches) != 1:
                     raise ValueError(f'Expected one {key} library, found {matches}')
                 links[key] = matches[0].name
-        for required in ('share/proj/proj.db', 'share/gdal', 'include/gdal.h', 'include/proj.h'):
+        required_files = ['share/proj/proj.db', 'share/gdal', 'include/gdal.h', 'include/proj.h']
+        if os_name == 'win':
+            required_files.append('include/projapps_lib.h')
+        for required in required_files:
             if not (bundle / required).exists():
                 raise ValueError(f'Required bundle content missing: {required}')
         formats = sorted(args.formats.glob(f'gdal-formats-{os_name if os_name != "linux" else "unix"}*.txt'))

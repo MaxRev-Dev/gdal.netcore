@@ -290,6 +290,24 @@
         },
         "libpq",
         "xerces-c",
+        "libxml2",
+        "freexl",
+        {
+          "name": "libspatialite",
+          "default-features": false,
+          "features": [
+            "freexl"
+          ]
+        },
+        {
+          "$comment": "Windows GDAL and libspatialite share this build. Keep the version in sync with PROJ_VERSION in GdalCore.opt.",
+          "name": "proj",
+          "version>=": "9.9.0",
+          "features": [
+            "net",
+            "tiff"
+          ]
+        },
         {
           "name": "libkml",
           "platform": "windows"

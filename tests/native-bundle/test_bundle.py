@@ -81,7 +81,8 @@ class BundleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for path, data in [('gdal/include/gdal.h', b'gdal'), ('proj/include/proj.h', b'proj'),
-                               ('gdal/lib/gdal.lib', b'import'), ('proj/bin/proj_9.dll', b'original')]:
+                               ('gdal/lib/gdal.lib', b'import'), ('proj/bin/proj_9.dll', b'original'),
+                               ('proj/include/projapps_lib.h', b'projapps'), ('proj/share/proj/proj.db', b'db')]:
                 dest = root / path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
@@ -107,10 +108,18 @@ class BundleTest(unittest.TestCase):
             dumpbin.chmod(0o755)
             lib.chmod(0o755)
             env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
-            result = subprocess.run([sys.executable, str(SCRIPT), '--rid', 'win-x64', '--packages', str(packages), '--gdal-prefix', str(root / 'gdal'), '--proj-prefix', str(root / 'proj'), '--formats', str(formats), '--commit', 'a' * 40, '--output', str(root / 'out')], capture_output=True, text=True, env=env)
+            command = [sys.executable, str(SCRIPT), '--rid', 'win-x64', '--packages', str(packages), '--gdal-prefix', str(root / 'gdal'), '--proj-prefix', str(root / 'proj'), '--formats', str(formats), '--commit', 'a' * 40, '--output', str(root / 'out')]
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             with tarfile.open(root / 'out/gdal-native-3.13.3-dev.123-win-x64.tar.gz') as tar:
                 self.assertEqual(tar.extractfile('lib/proj.lib').read(), b'import')
+                self.assertEqual(tar.extractfile('include/projapps_lib.h').read(), b'projapps')
+
+            with zipfile.ZipFile(packages / 'runtime.nupkg', 'a') as package:
+                package.writestr('runtimes/win-x64/native/maxrev.gdal.core.libshared/proj_9.dll', b'duplicate')
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Expected one renamed PROJ DLL at the native root', result.stderr)
 
 if __name__ == '__main__':
     unittest.main()
