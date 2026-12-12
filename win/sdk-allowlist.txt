@@ -1,22 +1,2 @@
 # Exact original DLL names, checked before the -maxrev rename.
-# GDAL still searches SDK_PREFIX via CMAKE_PREFIX_PATH and INCLUDE/LIB.
-# Runtime names cross-checked against the shipped win-x64 native DLL inventory.
-# libkml is linked statically from vcpkg, with vcpkg DLL dependencies.
-# OpenEXR and its runtime dependencies come from vcpkg.
-# libgeotiff is GDAL's internal copy, no longer taken from the SDK.
-hdf.dll
-mfhdf.dll
-xdr.dll
-# Still imported by SDK DLLs; vcpkg uses z.dll, which is not allowed from the SDK.
-zlib.dll
-# SDK transitive libraries can carry the SDK VC runtime rather than the VS copy.
-concrt140.dll
-msvcp140.dll
-msvcp140_1.dll
-msvcp140_2.dll
-msvcp140_atomic_wait.dll
-msvcp140_codecvt_ids.dll
-vccorlib140.dll
-vcruntime140.dll
-vcruntime140_1.dll
-vcruntime140_threads.dll
+# No GisInternals SDK runtime files are allowed.

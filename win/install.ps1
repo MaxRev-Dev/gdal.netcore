@@ -34,11 +34,13 @@ try {
     
     Get-VisualStudioVars
 
-    Invoke-BuildTiming 'vcpkg dependencies (including HDF)' {
+    Invoke-BuildTiming 'vcpkg dependencies (including HDF5)' {
         Get-VcpkgInstallation -bootstrapVcpkg $bootstrapVcpkg
         Write-BuildInfo "Using shared vcpkg authority files shared/vcpkg.json, shared/vcpkg-configuration.json, and shared/vcpkg-lock.json"
         Install-VcpkgPackagesSharedConfig $installVcpkgPackages
     }
+
+    Invoke-BuildTiming 'HDF4' { Build-Hdf }
 
     Get-GdalSdkIsAvailable
     Resolve-GdalThidpartyLibs
