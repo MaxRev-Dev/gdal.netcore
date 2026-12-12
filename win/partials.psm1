@@ -9,7 +9,6 @@ function Set-GdalVariables {
     $env:GDAL_VERSION = $gdalVersion
     $env:GDAL_COMMIT_VER = "v$gdalVersion"
     $env:PROJ_VERSION = $projVersion
-    $env:PROJ_COMMIT_VER = $projVersion
     $env:VCPKG_COMMIT_VER = $vcpkgCommit
 
     $env:VS_VERSION = "Visual Studio 17 2022"
@@ -49,7 +48,6 @@ function Set-GdalVariables {
     $env:DOWNLOADS_DIR = (Get-ForceResolvePath "$env:BUILD_ROOT\downloads") 
     $env:SDK_PREFIX = "$env:BUILD_ROOT\sdk\$env:SDK"
     $env:GDAL_SOURCE = "$env:BUILD_ROOT\gdal-source"
-    $env:PROJ_SOURCE = "$env:BUILD_ROOT\proj-source"
     $env:GDAL_DATA = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:GDAL_DRIVER_PATH = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:PROJ_LIB = "$env:PROJ_INSTALL_DIR\share\proj"
@@ -92,7 +90,8 @@ function Get-WindowsBuildSignature {
         "$root\win\vcpkg-makefile.vc",
         "$root\shared\vcpkg-configuration.json",
         "$root\shared\vcpkg-lock.json",
-        "$root\shared\patch\CMakeLists.txt.patch"
+        "$root\shared\patch\CMakeLists.txt.patch",
+        "$root\win\spatialite-proj-db.patch"
     ) + $overlayPortFiles)
 
     $manifestInput = if ($env:VCPKG_MANIFEST_HASH) {
@@ -107,13 +106,6 @@ function Get-WindowsBuildSignature {
                 "component=vcpkg",
                 "vcpkgCommit=$env:VCPKG_COMMIT_VER",
                 "triplet=x64-windows"
-            )
-        }
-        "proj" {
-            $componentData = @(
-                "component=proj",
-                "projVersion=$env:PROJ_VERSION",
-                "projSource=$(Get-GitHeadOrDefault -RepositoryPath $env:PROJ_SOURCE -DefaultValue $env:PROJ_COMMIT_VER)"
             )
         }
         "gdal" {
@@ -252,6 +244,11 @@ function Get-GdalSdkIsAvailable {
     if (-Not (Test-Path -Path "$env:BUILD_ROOT\sdk\release-*" -PathType Container)) {
         exec { 7za x "$env:DOWNLOADS_DIR\$env:SDK_ZIP" -aoa }
     }
+    # HDF4 still exposes the SDK include directory to MSVC. Remove headers
+    # from migrated libraries from the extracted SDK, including on reuse.
+    Get-ChildItem -LiteralPath "$env:SDK_PREFIX/include" |
+        Where-Object { $_.Name -like 'spatialite*' -or $_.Name -in 'freexl.h', 'libxml', 'libxml2' } |
+        Remove-Item -Recurse -Force
 }
 
 function Resolve-GdalThidpartyLibs {
@@ -482,61 +479,32 @@ function Confirm-CurlTlsBackends {
     Write-BuildInfo "curl TLS backends OK: Schannel is the default, CURL_SSL_BACKEND=openssl selects OpenSSL"
 }
 
-function Install-Proj {
-    param (
-        [bool] $cleanProjBuild = $true,
-        [bool] $cleanProjIntermediate = $true
-    )
+function Stage-Proj {
+    param([bool] $cleanProjBuild = $true)
 
-    if (Test-WindowsBuildReuse -Component "proj" `
-            -RequiredPaths @(
-                "$env:PROJ_INSTALL_DIR\include\proj.h",
-                "$env:PROJ_INSTALL_DIR\lib\proj.lib"
-            ) `
-            -Message "Skipping PROJ rebuild because cached outputs are up to date") {
-        return
+    # SpatiaLite already links vcpkg's PROJ. Use that same installation for
+    # GDAL and stage its files in the prefix consumed by the packagers.
+    $version = (('MAJOR', 'MINOR', 'PATCH') | ForEach-Object {
+        $match = Select-String -LiteralPath "$env:VCPKG_INSTALLED/include/proj.h" -Pattern "^#define PROJ_VERSION_$_\s+(\d+)"
+        if (-not $match) { throw "Missing PROJ_VERSION_$_ in the vcpkg proj.h" }
+        $match.Matches[0].Groups[1].Value
+    }) -join '.'
+    if ($version -ne $env:PROJ_VERSION) {
+        throw "vcpkg installed PROJ $version, expected $env:PROJ_VERSION from GdalCore.opt."
     }
 
-    Write-BuildStep "Building PROJ"
-    if ($cleanProjBuild) {
-        Write-BuildInfo "Cleaning PROJ build folder"
-        if (Test-Path -Path "$env:BUILD_ROOT\proj-build" -PathType Container) {
-            Remove-Item -Path "$env:BUILD_ROOT\proj-build" -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }    
-    Write-BuildInfo "Checking out PROJ repo..."
-
-    Set-Location "$PSScriptRoot"
-    nmake -f fetch-makefile.vc fetch-proj
- 
-    $env:ProjCmakeBuild = "$env:BUILD_ROOT\proj-cmake-temp"
-    if ($cleanProjIntermediate) {
-        Write-BuildInfo "Cleaning GDAL intermediate folder"
-        Remove-Item -Path $env:ProjCmakeBuild -Recurse -Force -ErrorAction SilentlyContinue
+    if ($cleanProjBuild -and (Test-Path -LiteralPath $env:PROJ_INSTALL_DIR)) {
+        Remove-Item -LiteralPath $env:PROJ_INSTALL_DIR -Recurse -Force
     }
-    if ((Test-Path -Path "$env:ProjCmakeBuild\CMakeCache.txt" -PathType Leaf)) {
-        Write-BuildInfo "Removing build cache (CMakeCache.txt)"
-        Remove-Item "$env:ProjCmakeBuild\CMakeCache.txt" -ErrorAction SilentlyContinue
+    $projDll = "proj_$($version.Split('.')[0]).dll"
+    foreach ($file in @("bin/$projDll", 'share/proj/proj.db', 'include/proj.h',
+            'include/proj_constants.h', 'include/proj_experimental.h',
+            'include/proj_symbol_rename.h', 'include/projapps_lib.h', 'include/geodesic.h', 'include/proj')) {
+        $destination = Join-Path $env:PROJ_INSTALL_DIR $file
+        New-FolderIfNotExists (Split-Path -Parent $destination)
+        Copy-Item -LiteralPath (Join-Path $env:VCPKG_INSTALLED $file) -Destination (Split-Path -Parent $destination) -Recurse -Force
     }
- 
-    Write-BuildInfo "Configuring PROJ..."
-    New-FolderIfNotExistsAndSetCurrentLocation $env:ProjCmakeBuild
-
-    cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "${env:PROJ_SOURCE}" `
-        -DCMAKE_INSTALL_PREFIX="${env:PROJ_INSTALL_DIR}" `
-        -DCMAKE_BUILD_TYPE=Release -Wno-dev `
-        -DCMAKE_C_FLAGS="/w" `
-        -DCMAKE_CXX_FLAGS="/w" `
-        -DBUILD_TESTING=OFF `
-        -DCMAKE_TOOLCHAIN_FILE="${env:VCPKG_ROOT_GDAL}\scripts\buildsystems\vcpkg.cmake" `
-        -DCMAKE_PREFIX_PATH="${env:VCPKG_INSTALLED};${env:SDK_PREFIX}" `
-        -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF `
-        -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF `
-        -DBUILD_SHARED_LIBS=ON -DENABLE_CURL=ON -DENABLE_TIFF=ON `
-
-    exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
-    Write-BuildStep "Done building PROJ"
-    Save-WindowsBuildReuse -Component "proj"
+    Write-BuildStep "Staged vcpkg PROJ $version ($projDll and proj.db) from $env:VCPKG_INSTALLED"
 }
 
 function Get-GdalVersion {
@@ -583,7 +551,7 @@ function Get-GdalOpenExrCMakeEntries {
 }
 
 function Confirm-GdalCMakeCache {
-    param([string] $CacheFile, [string[]] $OpenExrEntries)
+    param([string] $CacheFile, [string[]] $OpenExrEntries, [string[]] $SpatialiteEntries)
 
     # Fail early if a migrated dependency resolves to the SDK, including any
     # KML entry (also pkg-config results). The DLL check cannot detect SDK
@@ -591,11 +559,11 @@ function Confirm-GdalCMakeCache {
     if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
         throw "CMakeCache.txt not found at $cacheFile"
     }
-    $leaked = Select-String -Path $cacheFile -Pattern "^(?:(?:HDF5|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB)|[^:=]*KML)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
+    $leaked = Select-String -Path $cacheFile -Pattern "^[^:=]*(?:HDF5|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB|KML|SPATIALITE|FREEXL|LIBXML2)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved an HDF5/netCDF/CFITSIO/Xerces/GeoTIFF/KML/Expat/ZLIB path from the SDK."
+        throw "CMake resolved a migrated dependency from the SDK."
     }
     # GDAL's option() turns the -D value into a typed BOOL entry; requiring the
     # type proves GDAL consumed the option, not just that we passed it.
@@ -657,6 +625,19 @@ function Confirm-GdalCMakeCache {
         }
     }
     Write-BuildStep "Verified CMake cache: OpenEXR and Imath point to vcpkg and the EXR driver is enabled"
+
+    foreach ($entry in $SpatialiteEntries) {
+        if ($entry -notin $cacheLines -or -not (Test-Path -LiteralPath ($entry -split '=', 2)[1])) {
+            throw "CMake did not resolve the required vcpkg dependency: $entry"
+        }
+        Write-BuildInfo $entry
+    }
+    foreach ($option in @("GDAL_USE_SPATIALITE", "GDAL_USE_FREEXL", "GDAL_USE_LIBXML2")) {
+        if (-not (Select-String -Path $cacheFile -Pattern "^${option}:BOOL=(ON|TRUE|1)$" -Quiet)) {
+            throw "$option is not a configured BOOL set to ON."
+        }
+    }
+    Write-BuildStep "Verified CMake cache: SpatiaLite, FreeXL, LibXml2 and PROJ point to vcpkg"
 }
 
 function Build-Gdal {
@@ -668,7 +649,6 @@ function Build-Gdal {
     Set-GdalVariables 
     $env:PATH = "$env:BUILD_ROOT\proj-build\bin;$env:SDK_BIN;$env:PATH" 
     $env:CMAKE_INSTALL_PREFIX = "-DCMAKE_INSTALL_PREFIX=$env:GDAL_INSTALL_DIR"
-    $env:PROJ_ROOT = "-DPROJ_ROOT=$env:PROJ_INSTALL_DIR"
     # libmysql must resolve from vcpkg, not from the GisInternals SDK: the SDK still
     # ships MySQL 8.1.0, an EOL "innovation" release (see issue #245). Pin both
     # MYSQL_LIBRARY and MYSQL_INCLUDE_DIR to the vcpkg prefix so the SDK copy cannot
@@ -770,6 +750,11 @@ function Build-Gdal {
     Remove-Item -Path $env:GDAL_SOURCE/autotest -Recurse -Force  -ErrorAction SilentlyContinue
     # PATCH 2: apply patch to cmake pipeline. remove redundant compile steps
     git apply "$PSScriptRoot\..\shared\patch\CMakeLists.txt.patch"
+    # Check the reverse patch first so a retry with -fetchGdal:$false can use
+    # the already-patched source tree.
+    $spatialitePatch = "$PSScriptRoot\spatialite-proj-db.patch"
+    git apply --reverse --check $spatialitePatch 2>$null
+    if ($LASTEXITCODE -ne 0) { exec { git apply $spatialitePatch } }
 
     New-FolderIfNotExistsAndSetCurrentLocation $env:GdalCmakeBuild
     New-FolderIfNotExists "$PSScriptRoot\..\nuget"
@@ -780,6 +765,32 @@ function Build-Gdal {
 
     $openExrEntries = @(Get-GdalOpenExrCMakeEntries)
     $openExrArgs = @($openExrEntries | ForEach-Object { "-D$_" })
+    $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
+    $spatialiteEntries = @(
+        "SPATIALITE_INCLUDE_DIR:PATH=$vcpkgPrefix/include",
+        "SPATIALITE_LIBRARY:FILEPATH=$vcpkgPrefix/lib/spatialite.lib",
+        "FREEXL_INCLUDE_DIR:PATH=$vcpkgPrefix/include",
+        "FREEXL_LIBRARY:FILEPATH=$vcpkgPrefix/lib/freexl.lib",
+        "LIBXML2_INCLUDE_DIR:PATH=$vcpkgPrefix/include/libxml2",
+        "LIBXML2_LIBRARY:FILEPATH=$vcpkgPrefix/lib/libxml2.lib",
+        "PROJ_DIR:PATH=$vcpkgPrefix/share/proj"
+    )
+    foreach ($entry in $spatialiteEntries) {
+        if (-not (Test-Path -LiteralPath ($entry -split '=', 2)[1])) {
+            throw "Missing vcpkg configure input: $entry"
+        }
+    }
+    foreach ($header in @(
+            'spatialite.h', 'spatialite/gg_advanced.h', 'freexl.h',
+            'libxml2/libxml/catalog.h', 'libxml2/libxml/parser.h', 'libxml2/libxml/parserInternals.h',
+            'libxml2/libxml/tree.h', 'libxml2/libxml/xmlschemas.h', 'libxml2/libxml/xmlversion.h',
+            'libxml2/libxml/xpath.h', 'libxml2/libxml/xpathInternals.h'
+        )) {
+        if (-not (Test-Path -LiteralPath "$vcpkgPrefix/include/$header" -PathType Leaf)) {
+            throw "Missing vcpkg header: $vcpkgPrefix/include/$header"
+        }
+    }
+    $spatialiteArgs = @($spatialiteEntries | ForEach-Object { "-D$_" })
     # FindOpenEXR's path-based imported targets omit the vcpkg targets' DLL
     # usage requirements, including dllimport for Imath's half lookup table.
     $gdalCxxFlags = "$env:ARCH_FLAGS /DOPENEXR_DLL /DIMATH_DLL"
@@ -787,10 +798,8 @@ function Build-Gdal {
     # libdeflate support disabled, as in the existing Windows build.
 
     # libgeotiff comes from GDAL's internal copy, as on Linux and macOS, not from
-    # the GisInternals SDK (libgeotiff 1.7.1). The vcpkg port is not an option: it
-    # depends on vcpkg's proj, while GDAL links our own PROJ build. GeoTIFF lookup
-    # is disabled to keep SDK GeoTIFF_* entries out of the cache, so the leak
-    # check below stays meaningful.
+    # the GisInternals SDK (libgeotiff 1.7.1). GeoTIFF lookup is disabled to
+    # keep SDK GeoTIFF_* entries out of the cache.
     # vcpkg's MSVC libkml port is static, with dynamic minizip, uriparser,
     # Expat and zlib dependencies. Pin all FindLibKML paths (including its
     # helpers) to vcpkg and reuse the existing vcpkg Expat and zlib DLLs.
@@ -807,6 +816,11 @@ function Build-Gdal {
         -DGDAL_ENABLE_DRIVER_EXR=ON `
         -DGDAL_USE_DEFLATE=OFF `
         @openExrArgs `
+        -DGDAL_FIND_PACKAGE_PROJ_MODE=CONFIG `
+        -DGDAL_USE_SPATIALITE=ON `
+        -DGDAL_USE_FREEXL=ON `
+        -DGDAL_USE_LIBXML2=ON `
+        @spatialiteArgs `
         -DGDAL_USE_ARCHIVE=ON `
         -DARCHIVE_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DARCHIVE_LIBRARY="$env:VCPKG_INSTALLED\lib\archive.lib" `
@@ -822,7 +836,7 @@ function Build-Gdal {
         -DHEIF_INCLUDE_DIR="$env:VCPKG_INSTALLED\include" `
         -DHEIF_LIBRARY="$env:VCPKG_INSTALLED\lib\heif.lib" `
         $env:WEBP_INCLUDE  $env:WEBP_LIB `
-        $env:PROJ_ROOT $env:MYSQL_LIBRARY $env:MYSQL_INCLUDE_DIR_ARG `
+        $env:MYSQL_LIBRARY $env:MYSQL_INCLUDE_DIR_ARG `
         $env:Poppler_INCLUDE_DIR $env:Poppler_LIBRARY `
         $env:PG_ROOT_ARG `
         -DGDAL_USE_POSTGRESQL=ON `
@@ -863,7 +877,7 @@ function Build-Gdal {
         -DBUILD_PYTHON_BINDINGS=OFF
     if ($LASTEXITCODE -ne 0) { throw "GDAL CMake configure failed (exit code $LASTEXITCODE)" }
 
-    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt" -OpenExrEntries $openExrEntries
+    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt" -OpenExrEntries $openExrEntries -SpatialiteEntries $spatialiteEntries
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
@@ -922,24 +936,16 @@ function Confirm-LibKmlDependencyDlls {
     Write-BuildStep "Verified packaged libkml dependencies ($($dllNames -join ", ")) come from vcpkg"
 }
 
-function Confirm-OpenExrDependencyDlls {
-    param([string] $NativeDirectory)
+function Confirm-VcpkgDependencyDlls {
+    param([string] $NativeDirectory, [string] $Component, [string[]] $Patterns)
 
     # Collection follows the PE import chain starting at gdal.dll. Check each
     # expected runtime against the vcpkg copy before rewriting its imports.
     $packaged = @(Get-TopLevelPackagedDlls -nativeDir $NativeDirectory)
-    $verified = foreach ($pattern in @(
-            '^OpenEXR(-\d+_\d+)?\.dll$',
-            '^OpenEXRCore(-\d+_\d+)?\.dll$',
-            '^Iex(-\d+_\d+)?\.dll$',
-            '^IlmThread(-\d+_\d+)?\.dll$',
-            '^Imath(-\d+_\d+)?\.dll$',
-            '^openjph(\.\d+\.\d+)?\.dll$',
-            '^(lib)?deflate\.dll$'
-        )) {
+    $verified = foreach ($pattern in $Patterns) {
         $dll = @($packaged | Where-Object Name -Match $pattern)
         if ($dll.Count -ne 1) {
-            throw "Expected one packaged OpenEXR dependency matching $pattern, found $($dll.Count)."
+            throw "Expected one packaged $Component dependency matching $pattern, found $($dll.Count)."
         }
         $vcpkgDll = Join-Path "$env:VCPKG_INSTALLED/bin" $dll[0].Name
         if (-not (Test-Path -LiteralPath $vcpkgDll -PathType Leaf) -or
@@ -948,7 +954,39 @@ function Confirm-OpenExrDependencyDlls {
         }
         $dll[0].Name
     }
-    Write-BuildStep "Verified packaged OpenEXR dependencies ($($verified -join ', ')) come from vcpkg"
+    Write-BuildStep "Verified packaged $Component dependencies ($($verified -join ', ')) come from vcpkg"
+}
+
+function Confirm-SharedProjDll {
+    param([string] $NativeDirectory, [string] $ToolsDirectory)
+
+    $projPattern = '^(lib)?proj.*\.dll$'
+    $files = @(Get-PackagedPeFiles -directories @($NativeDirectory, $ToolsDirectory))
+    $proj = @($files | Where-Object Name -Match $projPattern)
+    if ($proj.Count -ne 1 -or $proj[0].DirectoryName -ne (Resolve-Path -LiteralPath $NativeDirectory).Path -or
+        $proj[0].Name -notlike "proj_*${script:BundledDllRenameSuffix}.dll") {
+        throw "Expected one renamed PROJ DLL at the native runtime root, found: $($proj.FullName -join ', ')"
+    }
+    Import-PeImportRenamer
+    foreach ($name in @('gdal.dll', "spatialite${script:BundledDllRenameSuffix}.dll")) {
+        $path = Join-Path $NativeDirectory $name
+        $imports = @([GdalNetcore.Build.PeImportRenamer]::GetImportedDllNames($path) |
+            Where-Object { $_ -match $projPattern })
+        if ($imports.Count -ne 1 -or $imports[0] -ine $proj[0].Name) {
+            throw "$name must import the sole packaged PROJ DLL ($($proj[0].Name)), found: $($imports -join ', ')"
+        }
+        Write-BuildInfo "$name imports $($proj[0].Name)"
+    }
+    Write-BuildStep "PROJ check passed: GDAL and SpatiaLite import the same single packaged PROJ DLL"
+
+    $projImports = [GdalNetcore.Build.PeImportRenamer]::GetImportedDllNames($proj[0].FullName)
+    foreach ($name in @('libcurl', 'tiff')) {
+        $dependency = "$name${script:BundledDllRenameSuffix}.dll"
+        if ($dependency -notin $projImports) {
+            throw "$($proj[0].Name) must import $dependency to retain network and GeoTIFF grid support."
+        }
+    }
+    Write-BuildStep "PROJ imports the packaged curl and TIFF DLLs"
 }
 
 function Build-CsharpBindings {
@@ -1032,13 +1070,31 @@ function Build-CsharpBindings {
     Write-BuildStep "Verified packaged libmysql.dll comes from vcpkg"
 
     Confirm-LibKmlDependencyDlls -NativeDirectory $outputPath -ToolsDirectory $toolsOutputPath
-    Confirm-OpenExrDependencyDlls -NativeDirectory $outputPath
+    Confirm-VcpkgDependencyDlls -NativeDirectory $outputPath -Component 'OpenEXR' -Patterns @(
+        '^OpenEXR(-\d+_\d+)?\.dll$',
+        '^OpenEXRCore(-\d+_\d+)?\.dll$',
+        '^Iex(-\d+_\d+)?\.dll$',
+        '^IlmThread(-\d+_\d+)?\.dll$',
+        '^Imath(-\d+_\d+)?\.dll$',
+        '^openjph(\.\d+\.\d+)?\.dll$',
+        '^(lib)?deflate\.dll$'
+    )
+    Confirm-VcpkgDependencyDlls -NativeDirectory $outputPath -Component 'SpatiaLite' -Patterns @(
+        '^spatialite\.dll$', '^(lib)?freexl(-\d+)?\.dll$', '^libxml2\.dll$', '^proj_\d+\.dll$'
+    )
 
     # Ship bundled third-party DLLs under unique names (#253). This must run after the
     # vcpkg hash guards above: it rewrites the import tables of the DLLs they compare.
-    $toolsOutputPath = & nmake -f collect-deps-makefile.vc get-tools-output
     Rename-BundledDLLs -nativeDir "$outputPath" -extraDirs @("$toolsOutputPath")
+    Confirm-SharedProjDll -NativeDirectory $outputPath -ToolsDirectory $toolsOutputPath
     Confirm-PackagedDllImports -nativeDir "$outputPath" -extraDirs @("$toolsOutputPath")
+
+    $projDbOutput = & nmake -f collect-deps-makefile.vc get-projdb-output
+    $projDbHash = (Get-FileHash -LiteralPath "$env:VCPKG_INSTALLED/share/proj/proj.db").Hash
+    if ((Get-FileHash -LiteralPath $projDbOutput).Hash -ne $projDbHash) {
+        throw "Package input proj.db differs from the vcpkg PROJ database."
+    }
+    Write-BuildStep "Package input proj.db matches vcpkg (SHA-256 $projDbHash)"
 
     Build-GenerateProjectFiles -packageVersion $packageVersion -preRelease $preRelease
 
@@ -1517,6 +1573,7 @@ function Write-GdalFormats {
     $formatsUnix = Convert-ToUnixPath $formats_path
     & $env:GitBash -c "bash $checker win $env:CMAKE_ARCHITECTURE $formatsUnix"
     if ($LASTEXITCODE -ne 0) { throw "Windows driver regression check failed" }
+    Write-BuildStep "Windows driver regression check passed: all baseline drivers are present"
 }
 
 function  Write-FixShellScriptOnWindows {

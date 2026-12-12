@@ -21,13 +21,16 @@ get-output:
 get-tools-output:
 	@echo $(TOOLS_OUTPUT)
 
+get-projdb-output:
+	@echo $(abspath $(LIBSHARED)/proj.db)
+
 clean_output:
 	-$(DEL_DIR) "$(OUTPUT)\"
 	-$(DEL_DIR) "$(TOOLS_OUTPUT)\"
 
 copyprojdb:
 	@if not exist "$(LIBSHARED)" mkdir "$(LIBSHARED)"
-	$(COPY_I) "$(PROJ_BUILD)/share/proj/proj.db" "$(LIBSHARED)/"
+	copy /Y "$(PROJ_BUILD)\share\proj\proj.db" "$(LIBSHARED)\proj.db"
 
 collect_bindings:
 	@if exist "$(BINDINGS_OUT)" $(DEL_DIR) "$(BINDINGS_OUT)"

@@ -2,8 +2,8 @@
 param (
     [bool] $cleanGdalBuild = $true,  # clean gdal build files
     [bool] $cleanGdalIntermediate = $true,  # clean gdal intermediate files
-    [bool] $cleanProjBuild = $true,  # clean proj build files
-    [bool] $cleanProjIntermediate = $true, # clean proj intermediate files
+    [bool] $cleanProjBuild = $true,  # clean the staged PROJ files before copying from vcpkg
+    [bool] $cleanProjIntermediate = $true, # retained for callers of the former standalone PROJ build
     [bool] $fetchGdal = $true, # fetch gdal from git, otherwise use local copy
     [bool] $bootstrapVcpkg = $true, # bootstrap vcpkg, otherwise use local copy
     [bool] $installVcpkgPackages = $true, # install vcpkg packages, otherwise use local copy
@@ -43,7 +43,7 @@ try {
     Get-GdalSdkIsAvailable
     Resolve-GdalThidpartyLibs
 
-    Invoke-BuildTiming 'PROJ' { Install-Proj -cleanProjBuild $cleanProjBuild -cleanProjIntermediate $cleanProjIntermediate }
+    Invoke-BuildTiming 'Stage PROJ from vcpkg' { Stage-Proj -cleanProjBuild $cleanProjBuild }
 
     Reset-GdalSourceBindings
     $env:INCLUDE = Add-EnvVar $env:INCLUDE "$env:SDK_PREFIX\include"

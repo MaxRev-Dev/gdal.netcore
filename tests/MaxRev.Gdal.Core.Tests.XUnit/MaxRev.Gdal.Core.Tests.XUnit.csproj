@@ -32,8 +32,11 @@
   <ItemGroup Condition="!Exists('..\..\win\PeImportRenamer.cs')">
     <Compile Remove="PeImportRenamerTests.cs" />
   </ItemGroup>
-  <!-- These round trips exercise drivers built from vcpkg on Windows. -->
+  <!-- These tests exercise drivers built from vcpkg on Windows. -->
   <ItemGroup Condition="!$([MSBuild]::IsOSPlatform(Windows))">
-    <Compile Remove="LibKmlWindowsTests.cs;OpenExrWindowsTests.cs" />
+    <Compile Remove="LibKmlWindowsTests.cs;OpenExrWindowsTests.cs;SpatialiteWindowsTests.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform(Windows))">
+    <None Update="samples-vector/freexl.xls" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

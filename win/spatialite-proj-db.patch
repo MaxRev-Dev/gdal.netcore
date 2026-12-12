@@ -1,0 +1,25 @@
+diff --git a/ogr/ogrsf_frmts/sqlite/ogrsqlitedatasource.cpp b/ogr/ogrsf_frmts/sqlite/ogrsqlitedatasource.cpp
+--- a/ogr/ogrsf_frmts/sqlite/ogrsqlitedatasource.cpp
++++ b/ogr/ogrsf_frmts/sqlite/ogrsqlitedatasource.cpp
+@@ -172,6 +172,21 @@ bool OGRSQLiteBaseDataSource::InitSpatialite()
+         hSpatialiteCtxt = pfn_spatialite_alloc_connection();
+         if (hSpatialiteCtxt != nullptr)
+         {
++#ifndef SPATIALITE_DLOPEN
++            // SpatiaLite creates a separate context. Use the database selected
++            // by GDAL, including paths set by OSRSetPROJSearchPaths().
++            const char *pszProjDb =
++                proj_context_get_database_path(OSRGetProjTLSContext());
++            if (pszProjDb == nullptr || pszProjDb[0] == '\0' ||
++                gaiaSetProjDatabasePath(hSpatialiteCtxt, pszProjDb) == nullptr)
++            {
++                FinishSpatialite();
++                CPLError(CE_Failure, CPLE_AppDefined,
++                         "SpatiaLite could not open GDAL's PROJ database: %s",
++                         pszProjDb && *pszProjDb ? pszProjDb : "(none)");
++                return false;
++            }
++#endif
+             pfn_spatialite_init_ex(hDB, hSpatialiteCtxt,
+                                    CPLTestBool(CPLGetConfigOption(
+                                        "SPATIALITE_INIT_VERBOSE", "FALSE")));
