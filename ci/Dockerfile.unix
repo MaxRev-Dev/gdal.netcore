@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.19
 # Builds GDAL.NETCORE on Linux
 FROM debian:12 AS base
 LABEL org.opencontainers.image.source=https://github.com/MaxRev-Dev/gdal.netcore
@@ -71,6 +72,11 @@ RUN if [ $BUILDPLATFORM = "linux/arm64" ]; \
 
 RUN echo "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1" >> /tmp/gdal-netcore-env;
 
+# Isolate the manifest selection so vcpkg layers only see Linux inputs.
+FROM --platform=$BUILDPLATFORM python:3.11-slim-bookworm AS linux-manifest
+COPY shared/scripts/vcpkg-manifest.py shared/vcpkg.json /tmp/
+RUN python /tmp/vcpkg-manifest.py /tmp/vcpkg.json linux-dynamic > /vcpkg.json
+
 # Stage: vcpkg installation with persistent cache
 FROM base AS vcpkg-stage
 WORKDIR /build/unix
@@ -78,7 +84,7 @@ ARG VCPKG_DEFAULT_BINARY_CACHE=/build/ci/cache/vcpkg-archives/
 RUN mkdir -p $VCPKG_DEFAULT_BINARY_CACHE
 COPY --from=base /tmp/gdal-netcore-env /tmp/gdal-netcore-env
 COPY --from=base /tmp/gdal-netcore-arch /tmp/gdal-netcore-arch
-COPY shared/vcpkg.json /build/shared/vcpkg.json
+COPY --from=linux-manifest /vcpkg.json /build/shared/vcpkg.json
 COPY shared/vcpkg-configuration.json /build/shared/vcpkg-configuration.json
 COPY shared/vcpkg-lock.json /build/shared/vcpkg-lock.json
 COPY shared/GdalCore.opt /build/shared/
@@ -146,7 +152,7 @@ RUN --mount=type=cache,target=/build/build-unix/proj-source \
 
 # Stage: GDAL build
 FROM deps-build AS gdalbuild
-COPY shared /build/shared
+COPY --exclude=vcpkg.json shared /build/shared
 COPY unix /build/unix
 
 # Build GDAL with source and cmake cache

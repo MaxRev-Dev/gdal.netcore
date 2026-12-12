@@ -55,6 +55,12 @@ jobs:
       - name: Select Xcode version
         run: sudo xcode-select -s '/Applications/Xcode_${{ matrix.xcode-version }}.app'
 
+      - name: Hash macOS vcpkg manifest inputs
+        id: vcpkg-manifest
+        run: |
+          hash=$(python3 ../shared/scripts/vcpkg-manifest.py --hash ../shared/vcpkg.json osx-static-tools osx-dynamic)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       # Layer 1: VCPKG binary cache
       - name: Cache VCPKG packages
         id: cache-vcpkg
@@ -62,7 +68,7 @@ jobs:
         with:
           path: |
             vcpkg-archives/
-          key: vcpkg-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('shared/GdalCore.opt', 'osx/vcpkg-makefile', 'shared/vcpkg.json', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
+          key: vcpkg-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('shared/GdalCore.opt', 'osx/RID.opt', 'osx/vcpkg-makefile', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
           restore-keys: |
             vcpkg-${{ matrix.os }}-${{ matrix.arch }}-
 
@@ -82,7 +88,7 @@ jobs:
           # specific dependency set. A prefix fallback would mix them with a
           # different vcpkg baseline - that is how liblzma 5.8.2 artifacts ended
           # up beside a 5.8.3 install and hung dylibbundler on a missing dylib.
-          key: builds-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('ci/install-swig-unix.sh', 'osx/before-install.sh', 'shared/swig.lock', 'shared/GdalCore.opt', 'osx/gdal-makefile', 'shared/common.mk', 'osx/vcpkg-makefile', 'shared/vcpkg.json', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
+          key: builds-${{ matrix.os }}-${{ matrix.arch }}-xcode-${{ matrix.xcode-version }}-${{ steps.vcpkg-manifest.outputs.hash }}-${{ hashFiles('ci/install-swig-unix.sh', 'osx/before-install.sh', 'shared/swig.lock', 'shared/GdalCore.opt', 'osx/RID.opt', 'osx/gdal-makefile', 'shared/common.mk', 'shared/patch/CMakeLists.txt.patch', 'osx/vcpkg-makefile', 'shared/vcpkg-configuration.json', 'shared/vcpkg-lock.json') }}
 
       # Layer 3: .NET SDK packages
       - name: Cache .NET packages
@@ -122,6 +128,8 @@ jobs:
           ${{ github.workspace }}/osx/before-install.sh
 
       - name: Fetch VCPKG packages
+        env:
+          VCPKG_MANIFEST_HASH: ${{ steps.vcpkg-manifest.outputs.hash }}
         run: |
           mkdir -p ${{ github.workspace }}/vcpkg-archives/
           python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component 'vcpkg dependencies' -- make -f vcpkg-makefile BUILD_ARCH=${{ matrix.arch }}
