@@ -92,6 +92,10 @@ class BundleTest(unittest.TestCase):
                 package.writestr('runtime.nuspec', '<package><metadata><id>MaxRev.Gdal.WindowsRuntime.Minimal</id><version>3.13.3-dev.123</version></metadata></package>')
                 package.writestr('runtimes/win-x64/native/gdal.dll', b'gdal')
                 package.writestr('runtimes/win-x64/native/proj_9-maxrev.dll', b'renamed')
+                package.writestr('runtimes/win-x64/native/hdf-maxrev.dll', b'hdf')
+                package.writestr('runtimes/win-x64/native/mfhdf-maxrev.dll', b'mfhdf')
+                for dll in ('aec-maxrev.dll', 'szip-maxrev.dll', 'z-maxrev.dll'):
+                    package.writestr('runtimes/win-x64/native/' + dll, b'vcpkg')
                 package.writestr('runtimes/win-x64/native/maxrev.gdal.core.libshared/proj.db', b'db')
             with zipfile.ZipFile(packages / 'core.nupkg', 'w') as package:
                 package.writestr('core.nuspec', '<package><metadata><id>MaxRev.Gdal.Core</id><version>3.13.3-dev.123</version></metadata></package>')
@@ -113,9 +117,24 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             with tarfile.open(root / 'out/gdal-native-3.13.3-dev.123-win-x64.tar.gz') as tar:
                 self.assertEqual(tar.extractfile('lib/proj.lib').read(), b'import')
+                self.assertEqual(tar.extractfile('lib/hdf-maxrev.dll').read(), b'hdf')
+                self.assertEqual(tar.extractfile('lib/mfhdf-maxrev.dll').read(), b'mfhdf')
                 self.assertEqual(tar.extractfile('include/projapps_lib.h').read(), b'projapps')
 
-            with zipfile.ZipFile(packages / 'runtime.nupkg', 'a') as package:
+            runtime = packages / 'runtime.nupkg'
+            original_package = runtime.read_bytes()
+            for dll in ('zlib-maxrev.dll', 'sz-maxrev.dll'):
+                with self.subTest(dll=dll):
+                    runtime.write_bytes(original_package)
+                    with zipfile.ZipFile(runtime, 'a') as package:
+                        package.writestr('runtimes/win-x64/native/' + dll, b'duplicate compression DLL')
+                    result = subprocess.run(command, capture_output=True, text=True, env=env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Expected one vcpkg DLL per zlib/libaec runtime', result.stderr)
+                    self.assertIn(dll, result.stderr)
+
+            runtime.write_bytes(original_package)
+            with zipfile.ZipFile(runtime, 'a') as package:
                 package.writestr('runtimes/win-x64/native/maxrev.gdal.core.libshared/proj_9.dll', b'duplicate')
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertNotEqual(result.returncode, 0)

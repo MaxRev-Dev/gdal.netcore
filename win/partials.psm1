@@ -4,11 +4,13 @@ function Set-GdalVariables {
     $sharedConfig = Get-ForceResolvePath "$PSScriptRoot\..\shared\GdalCore.opt"
     $gdalVersion = (Select-String -Path $sharedConfig -Pattern '^GDAL_VERSION=(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
     $projVersion = (Select-String -Path $sharedConfig -Pattern '^PROJ_VERSION=(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
+    $hdfVersion = (Select-String -Path $sharedConfig -Pattern '^HDF_VERSION=(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
     $vcpkgCommit = (Select-String -Path $sharedConfig -Pattern '^VCPKG_COMMIT_VER=(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
 
     $env:GDAL_VERSION = $gdalVersion
     $env:GDAL_COMMIT_VER = "v$gdalVersion"
     $env:PROJ_VERSION = $projVersion
+    $env:HDF_VERSION = $hdfVersion
     $env:VCPKG_COMMIT_VER = $vcpkgCommit
 
     $env:VS_VERSION = "Visual Studio 17 2022"
@@ -48,6 +50,9 @@ function Set-GdalVariables {
     $env:DOWNLOADS_DIR = (Get-ForceResolvePath "$env:BUILD_ROOT\downloads") 
     $env:SDK_PREFIX = "$env:BUILD_ROOT\sdk\$env:SDK"
     $env:GDAL_SOURCE = "$env:BUILD_ROOT\gdal-source"
+    $env:HDF_SOURCE = "$env:BUILD_ROOT\hdf-source"
+    $env:HDF_INSTALL_DIR = "$env:BUILD_ROOT\hdf-build"
+    $env:HDF_CMAKE_TMP = "$env:BUILD_ROOT\hdf-cmake-temp"
     $env:GDAL_DATA = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:GDAL_DRIVER_PATH = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:PROJ_LIB = "$env:PROJ_INSTALL_DIR\share\proj"
@@ -85,6 +90,7 @@ function Get-WindowsBuildSignature {
     $commonInputs = Get-FileSignatures -Paths (@(
         "$root\shared\GdalCore.opt",
         "$root\win\install.ps1",
+        "$root\win\fetch-makefile.vc",
         "$root\win\partials.psm1",
         "$root\win\vc-runtime.ps1",
         "$root\win\vcpkg-makefile.vc",
@@ -106,6 +112,14 @@ function Get-WindowsBuildSignature {
                 "component=vcpkg",
                 "vcpkgCommit=$env:VCPKG_COMMIT_VER",
                 "triplet=x64-windows"
+            )
+        }
+        "hdf" {
+            $componentData = @(
+                "component=hdf",
+                "hdfVersion=$env:HDF_VERSION",
+                "generator=$env:VS_VERSION",
+                "architecture=$env:CMAKE_ARCHITECTURE"
             )
         }
         "gdal" {
@@ -244,8 +258,7 @@ function Get-GdalSdkIsAvailable {
     if (-Not (Test-Path -Path "$env:BUILD_ROOT\sdk\release-*" -PathType Container)) {
         exec { 7za x "$env:DOWNLOADS_DIR\$env:SDK_ZIP" -aoa }
     }
-    # HDF4 still exposes the SDK include directory to MSVC. Remove headers
-    # from migrated libraries from the extracted SDK, including on reuse.
+    # Remove migrated headers from the SDK include path, including on reuse.
     Get-ChildItem -LiteralPath "$env:SDK_PREFIX/include" |
         Where-Object { $_.Name -like 'spatialite*' -or $_.Name -in 'freexl.h', 'libxml', 'libxml2' } |
         Remove-Item -Recurse -Force
@@ -511,6 +524,60 @@ function Get-GdalVersion {
     return (Get-Content "$env:GDAL_SOURCE\VERSION")
 }
 
+function Build-Hdf {
+    $hdfPrefix = $env:HDF_INSTALL_DIR.Replace('\', '/')
+    $requiredPaths = @(
+        "$hdfPrefix/include/hdf.h",
+        "$hdfPrefix/include/hfile.h",
+        "$hdfPrefix/include/mfhdf.h",
+        "$hdfPrefix/include/h4config.h",
+        "$hdfPrefix/lib/hdf.lib",
+        "$hdfPrefix/lib/mfhdf.lib",
+        "$hdfPrefix/bin/hdf.dll",
+        "$hdfPrefix/bin/mfhdf.dll"
+    )
+    if (Test-WindowsBuildReuse -Component "hdf" -RequiredPaths $requiredPaths `
+            -Message "Skipping HDF4 $env:HDF_VERSION rebuild because cached outputs are up to date") {
+        return
+    }
+
+    Set-Location $PSScriptRoot
+    exec { nmake -f fetch-makefile.vc fetch-hdf }
+    foreach ($directory in @($env:HDF_CMAKE_TMP, $env:HDF_INSTALL_DIR)) {
+        if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force }
+    }
+
+    $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
+    Write-BuildStep "Configuring HDF4 $env:HDF_VERSION from $env:HDF_SOURCE"
+    exec {
+        cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE -S "$env:HDF_SOURCE" -B "$env:HDF_CMAKE_TMP" `
+            -DCMAKE_INSTALL_PREFIX="$hdfPrefix" -DCMAKE_CONFIGURATION_TYPES=Release `
+            -DCMAKE_PREFIX_PATH="$vcpkgPrefix" `
+            -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF `
+            -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF -DBUILD_TESTING=OFF `
+            -DHDF4_BUILD_TOOLS=OFF -DHDF4_BUILD_EXAMPLES=OFF -DHDF4_NO_PACKAGES=ON `
+            -DHDF4_ALLOW_EXTERNAL_SUPPORT=NO -DHDF4_ENABLE_SZIP_SUPPORT=ON `
+            -DZLIB_INCLUDE_DIR:PATH="$vcpkgPrefix/include" `
+            -DZLIB_LIBRARY_RELEASE:FILEPATH="$vcpkgPrefix/lib/z.lib" `
+            -DJPEG_INCLUDE_DIR:PATH="$vcpkgPrefix/include" `
+            -DJPEG_LIBRARY_RELEASE:FILEPATH="$vcpkgPrefix/lib/jpeg.lib" `
+            -Dlibaec_DIR:PATH="$vcpkgPrefix/share/libaec"
+    }
+    foreach ($macro in @("H4_HAVE_LIBJPEG", "H4_HAVE_LIBZ", "H4_HAVE_LIBSZ")) {
+        if (-not (Select-String -LiteralPath "$env:HDF_CMAKE_TMP/h4config.h" -Pattern "^#define $macro 1$" -Quiet)) {
+            throw "HDF4 configure did not enable $macro with the vcpkg dependencies."
+        }
+    }
+
+    Write-BuildStep "Building HDF4 $env:HDF_VERSION shared libraries"
+    exec { cmake --build "$env:HDF_CMAKE_TMP" -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
+    foreach ($path in $requiredPaths) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed HDF4 file: $path" }
+    }
+    Write-BuildStep "Installed HDF4 $env:HDF_VERSION at $hdfPrefix"
+    Save-WindowsBuildReuse -Component "hdf"
+}
+
 function Reset-GdalSourceBindings {
 
     # remove swig/csharp/[gdal|ogr|osr|const]/obj folders
@@ -551,7 +618,7 @@ function Get-GdalOpenExrCMakeEntries {
 }
 
 function Confirm-GdalCMakeCache {
-    param([string] $CacheFile, [string[]] $OpenExrEntries, [string[]] $SpatialiteEntries)
+    param([string] $CacheFile, [string[]] $OpenExrEntries, [string[]] $SpatialiteEntries, [string[]] $HdfEntries)
 
     # Fail early if a migrated dependency resolves to the SDK, including any
     # KML entry (also pkg-config results). The DLL check cannot detect SDK
@@ -559,7 +626,7 @@ function Confirm-GdalCMakeCache {
     if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
         throw "CMakeCache.txt not found at $cacheFile"
     }
-    $leaked = Select-String -Path $cacheFile -Pattern "^[^:=]*(?:HDF5|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB|KML|SPATIALITE|FREEXL|LIBXML2)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
+    $leaked = Select-String -Path $cacheFile -Pattern "^[^:=]*(?:HDF[45]|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB|KML|SPATIALITE|FREEXL|LIBXML2)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
         Where-Object { $_.Line -notmatch "^#" }
     if ($leaked) {
         $leaked | ForEach-Object { Write-BuildError $_.Line }
@@ -638,6 +705,19 @@ function Confirm-GdalCMakeCache {
         }
     }
     Write-BuildStep "Verified CMake cache: SpatiaLite, FreeXL, LibXml2 and PROJ point to vcpkg"
+
+    foreach ($entry in $HdfEntries) {
+        if ($entry -notin $cacheLines -or -not (Test-Path -LiteralPath ($entry -split '=', 2)[1])) {
+            throw "CMake did not resolve the required HDF4 dependency: $entry"
+        }
+        Write-BuildInfo $entry
+    }
+    foreach ($option in @("GDAL_USE_HDF4", "GDAL_ENABLE_DRIVER_HDF4")) {
+        if (-not (Select-String -Path $cacheFile -Pattern "^${option}:BOOL=(ON|TRUE|1)$" -Quiet)) {
+            throw "$option is not a configured BOOL set to ON."
+        }
+    }
+    Write-BuildStep "Verified CMake cache: GDAL uses HDF4 $env:HDF_VERSION from $env:HDF_INSTALL_DIR"
 }
 
 function Build-Gdal {
@@ -647,7 +727,7 @@ function Build-Gdal {
         [bool] $fetchGdal = $true
     )
     Set-GdalVariables 
-    $env:PATH = "$env:BUILD_ROOT\proj-build\bin;$env:SDK_BIN;$env:PATH" 
+    $env:PATH = "$env:PROJ_INSTALL_DIR\bin;$env:VCPKG_INSTALLED\bin;$env:HDF_INSTALL_DIR\bin;$env:SDK_BIN;$env:PATH"
     $env:CMAKE_INSTALL_PREFIX = "-DCMAKE_INSTALL_PREFIX=$env:GDAL_INSTALL_DIR"
     # libmysql must resolve from vcpkg, not from the GisInternals SDK: the SDK still
     # ships MySQL 8.1.0, an EOL "innovation" release (see issue #245). Pin both
@@ -678,17 +758,8 @@ function Build-Gdal {
     $env:XERCES_INCLUDE_ARG = "-DXercesC_INCLUDE_DIR:PATH=$env:VCPKG_INSTALLED\include"
     $env:XERCES_LIBRARY_ARG = "-DXercesC_LIBRARY:FILEPATH=$env:VCPKG_INSTALLED\lib\xerces-c_3.lib"
 
-    # HDF5, netCDF-C and CFITSIO must resolve from vcpkg, not from the GisInternals
-    # SDK (see issue #246). HDF4 (hdf.dll, mfhdf.dll, xdr.dll) intentionally stays
-    # from the SDK - it has no vcpkg port.
-    #
-    # hdf5 is installed WITH szip (default feature, via libaec) and the cpp feature
-    # (GDAL requests CXX when KEA is detected, even with GDAL_USE_KEA=OFF). On
-    # MSVC, libaec produces aec.dll + szip.dll; the latter replaces the SDK's
-    # szip.dll because VCPKG_INSTALLED\bin is searched before SDK_PREFIX\bin. This
-    # is safe: libaec's szip.dll is a drop-in implementing the SZ_* API that the
-    # SDK HDF4 (hdf.dll / mfhdf.dll) imports, matching what Debian does with
-    # libhdf4 + libaec.
+    # The vcpkg HDF5 port supplies the shared szip runtime via libaec and
+    # its cpp feature supplies the C++ API requested when GDAL detects KEA.
     #
     # HDF5_ROOT restricts FindHDF5 to vcpkg. Without it, FindHDF5 mixes SDK
     # headers (1.12.0) with vcpkg libraries (2.x) - an ABI-incompatible combination.
@@ -766,6 +837,18 @@ function Build-Gdal {
     $openExrEntries = @(Get-GdalOpenExrCMakeEntries)
     $openExrArgs = @($openExrEntries | ForEach-Object { "-D$_" })
     $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
+    $hdfPrefix = $env:HDF_INSTALL_DIR.Replace('\', '/')
+    # Limit FindHDF4 to the Release import libraries for all generator configurations.
+    $hdfEntries = @(
+        "HDF4_INCLUDE_DIR:PATH=$hdfPrefix/include",
+        "HDF4_df_LIBRARY_RELEASE:FILEPATH=$hdfPrefix/lib/hdf.lib",
+        "HDF4_df_LIBRARY_DEBUG:FILEPATH=$hdfPrefix/lib/hdf.lib",
+        "HDF4_mfhdf_LIBRARY_RELEASE:FILEPATH=$hdfPrefix/lib/mfhdf.lib",
+        "HDF4_mfhdf_LIBRARY_DEBUG:FILEPATH=$hdfPrefix/lib/mfhdf.lib",
+        "HDF4_szip_LIBRARY_RELEASE:FILEPATH=$vcpkgPrefix/lib/szip.lib",
+        "HDF4_szip_LIBRARY_DEBUG:FILEPATH=$vcpkgPrefix/lib/szip.lib"
+    )
+    $hdfArgs = @($hdfEntries | ForEach-Object { "-D$_" })
     $spatialiteEntries = @(
         "SPATIALITE_INCLUDE_DIR:PATH=$vcpkgPrefix/include",
         "SPATIALITE_LIBRARY:FILEPATH=$vcpkgPrefix/lib/spatialite.lib",
@@ -793,7 +876,9 @@ function Build-Gdal {
     $spatialiteArgs = @($spatialiteEntries | ForEach-Object { "-D$_" })
     # FindOpenEXR's path-based imported targets omit the vcpkg targets' DLL
     # usage requirements, including dllimport for Imath's half lookup table.
-    $gdalCxxFlags = "$env:ARCH_FLAGS /DOPENEXR_DLL /DIMATH_DLL"
+    # FindHDF4 likewise omits the HDF4 shared targets' dllimport definition.
+    $gdalCFlags = "$env:ARCH_FLAGS /DH4_BUILT_AS_DYNAMIC_LIB"
+    $gdalCxxFlags = "$gdalCFlags /DOPENEXR_DLL /DIMATH_DLL"
     # OpenEXRCore uses vcpkg's libdeflate DLL. Keep GDAL's optional direct
     # libdeflate support disabled, as in the existing Windows build.
 
@@ -807,7 +892,7 @@ function Build-Gdal {
     # isolated from libkml's external dependencies.
     cmake -G "$env:VS_VERSION" -A $env:CMAKE_ARCHITECTURE "$env:GDAL_SOURCE" `
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
-        -DCMAKE_C_FLAGS="$env:ARCH_FLAGS" `
+        -DCMAKE_C_FLAGS="$gdalCFlags" `
         -DCMAKE_CXX_FLAGS="$gdalCxxFlags" `
         -DCMAKE_PREFIX_PATH="${env:VCPKG_INSTALLED};${env:SDK_PREFIX}" `
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF `
@@ -843,6 +928,9 @@ function Build-Gdal {
         $env:XERCES_INCLUDE_ARG `
         $env:XERCES_LIBRARY_ARG `
         -DGDAL_USE_XERCESC=ON `
+        -DGDAL_USE_HDF4=ON -DGDAL_ENABLE_DRIVER_HDF4=ON `
+        "-DHDF4_COMPONENTS:STRING=df;mfhdf;szip" `
+        @hdfArgs `
         $env:HDF5_ROOT_ARG `
         $env:HDF5_C_INCLUDE_ARG `
         $env:HDF5_CXX_INCLUDE_ARG `
@@ -877,7 +965,7 @@ function Build-Gdal {
         -DBUILD_PYTHON_BINDINGS=OFF
     if ($LASTEXITCODE -ne 0) { throw "GDAL CMake configure failed (exit code $LASTEXITCODE)" }
 
-    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt" -OpenExrEntries $openExrEntries -SpatialiteEntries $spatialiteEntries
+    Confirm-GdalCMakeCache -CacheFile "$env:GdalCmakeBuild\CMakeCache.txt" -OpenExrEntries $openExrEntries -SpatialiteEntries $spatialiteEntries -HdfEntries $hdfEntries
 
     Write-BuildStep "Building GDAL"
     exec { cmake --build . -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
@@ -1019,6 +1107,16 @@ function Build-CsharpBindings {
     Get-CollectDeps "$env:GDAL_INSTALL_DIR\bin\gdal.dll" "$outputPath"
     Confirm-VcRuntimeDlls -DestinationDirectory "$outputPath"
     Confirm-NoUnexpectedSdkFiles -OutputDirectories @("$outputPath", "$toolsOutputPath") -Sources $script:CollectedSources -SdkRoot $env:SDK_PREFIX
+
+    foreach ($dllName in @("hdf.dll", "mfhdf.dll")) {
+        $sourceDll = "$env:HDF_INSTALL_DIR/bin/$dllName"
+        $packagedDll = Join-Path $outputPath $dllName
+        if (-not (Test-Path -LiteralPath $packagedDll -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $packagedDll).Hash -ne (Get-FileHash -LiteralPath $sourceDll).Hash) {
+            throw "Packaged $dllName differs from the source-built HDF4 runtime at $sourceDll."
+        }
+    }
+    Confirm-VcpkgDependencyDlls -NativeDirectory $outputPath -Component 'HDF4 JPEG' -Patterns @('^jpeg\d*\.dll$')
 
     # Copy-DependentDLLs falls back to $env:SDK_PREFIX\bin, so a failed vcpkg
     # resolution would silently repackage the SDK's PostgreSQL 14.0 libpq and CI
@@ -1253,7 +1351,7 @@ function Get-CollectDeps {
     $env:GDAL_DRIVER_PATH = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:PROJ_LIB = "$env:PROJ_INSTALL_DIR\share\proj"
 
-    $dllDirectories = @((Get-VcRuntimeDirectory), "$env:GDAL_INSTALL_DIR\bin", "$env:PROJ_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:SDK_PREFIX\bin")
+    $dllDirectories = @((Get-VcRuntimeDirectory), "$env:GDAL_INSTALL_DIR\bin", "$env:PROJ_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin", "$env:SDK_PREFIX\bin")
     Write-BuildInfo "Using DLL directories: $dllDirectories"
 
     Write-BuildInfo "Collecting dependent DLLs for $dllFile"
@@ -1539,7 +1637,7 @@ function Write-GdalFormats {
 
     $runtimeSources = Get-VcRuntimeDllSources
     $runtimeDirectories = @((Split-Path $runtimeSources['vcruntime140.dll'] -Parent), (Split-Path $runtimeSources['vcomp140.dll'] -Parent))
-    $dllDirectories = $runtimeDirectories + @("$env:GDAL_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:SDK_PREFIX\bin", "$env:PROJ_INSTALL_DIR\bin", "$webpRoot\bin")
+    $dllDirectories = $runtimeDirectories + @("$env:GDAL_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin", "$env:SDK_PREFIX\bin", "$env:PROJ_INSTALL_DIR\bin", "$webpRoot\bin")
     $originalPath = [System.Environment]::GetEnvironmentVariable("PATH", [System.EnvironmentVariableTarget]::Process)
     $newPath = ($dllDirectories -join ";") + ";" + $originalPath 
     [System.Environment]::SetEnvironmentVariable("PATH", $newPath, [System.EnvironmentVariableTarget]::Process)

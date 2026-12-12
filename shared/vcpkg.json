@@ -322,6 +322,9 @@
           ]
         },
         "netcdf-c",
+        "zlib",
+        "libjpeg-turbo",
+        "libaec",
         "libmysql",
         "libiconv",
         "lz4",

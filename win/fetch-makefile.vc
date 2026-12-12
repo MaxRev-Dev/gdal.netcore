@@ -16,3 +16,16 @@ fetch-gdal:
 	git reset --hard
 	$(GIT_CLEAN)
 	cd $(BASE) 
+
+fetch-hdf:
+	@echo $(LOG_PREFIX) Fetching HDF4 $(HDF_VERSION) sources...
+!IF !EXISTS("$(HDF_ROOT)/.git")
+	git clone --depth 1 --branch $(HDF_COMMIT_VER) $(HDF_REPO) "$(HDF_ROOT)"
+!ELSE
+	git -C "$(HDF_ROOT)" fetch --depth 1 --force $(HDF_REPO) refs/tags/$(HDF_COMMIT_VER):refs/tags/$(HDF_COMMIT_VER)
+!ENDIF
+	cd "$(HDF_ROOT)"
+	git checkout -fq tags/$(HDF_COMMIT_VER)
+	git reset --hard
+	$(GIT_CLEAN)
+	cd "$(BASE)"

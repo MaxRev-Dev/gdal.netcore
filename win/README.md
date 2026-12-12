@@ -41,10 +41,14 @@ On Windows only, `vcpkg-ports/` holds overlay ports that win over the shared man
 The Windows LIBKML driver uses the static vcpkg libkml port, not the SDK.
 Its minizip DLL is collected alongside the existing vcpkg Expat and zlib DLLs;
 uriparser is collected only if retained as a PE import by the static link. GDAL
-keeps its internal zlib and minizip implementations with renamed symbols; SDK DLLs that already import `zlib.dll` retain that dependency
-(separate from vcpkg's `z.dll`). The configure cache guard checks all LIBKML
-paths, and packaging verifies the dependency DLLs against the vcpkg installation
-before renaming imports.
+keeps its internal zlib and minizip implementations with renamed symbols. The
+configure cache guard checks all LIBKML paths, and packaging verifies the DLLs
+against the vcpkg installation before renaming imports.
+
+Windows builds HDF4 from the shared source pin in `shared/GdalCore.opt`. Its
+shared libraries use vcpkg's JPEG, zlib and libaec (szip) runtimes. GDAL links
+the HDF4 build in `build-win/hdf-build`, and the runtime and native bundle ship
+`hdf-maxrev.dll` and `mfhdf-maxrev.dll`. The GisInternals SDK runtime allowlist is empty.
 
 The Windows manifest supplies SpatiaLite, FreeXL and LibXml2. The vcpkg PROJ
 port replaces the standalone Windows PROJ build and retains curl and TIFF
@@ -74,7 +78,7 @@ This will install all required vcpkg packages and tools, build GDAL, and build r
 
 Native builds default to the logical processor count. Set the `CMAKE_PARALLEL_JOBS` environment variable to a positive integer before running `install.ps1` to override it. Vcpkg uses the same count unless `VCPKG_MAX_CONCURRENCY` is already set separately.
 
-On CI, cache-warm runs restore the vcpkg archive cache separately from the Windows build-output cache. When the manifest and build inputs match, the build-state stamps allow the workflow to reuse cached vcpkg and GDAL outputs.
+On CI, cache-warm runs restore the vcpkg archive cache separately from the Windows build-output cache. When the manifest and build inputs match, the build-state stamps allow the workflow to reuse cached vcpkg, HDF4 and GDAL outputs.
 
 #### GisInternals SDK mirror
 
@@ -94,7 +98,7 @@ If everything runs smoothly, you can use a local nuget feed to include packages 
 ### Troubleshooting dependencies:
 Use **dumpbin** or [**dependency walker**](https://www.dependencywalker.com/) to check gdal's dependencies. Please ensure the tests are passing before bringing them to prod.
 
-Every bundled third-party DLL is renamed to `<name>-maxrev.dll` (for example `libcrypto-3-x64-maxrev.dll`, `zlib-maxrev.dll`, `proj_9-maxrev.dll`), and the import tables of every packaged binary (DLLs and tools) are rewritten to match (`Rename-BundledDLLs` in `partials.psm1`, `PeImportRenamer.cs`). Windows binds imports by base name and reuses a same-named module that is already loaded, so without this a DLL from another application (already loaded, or found in System32/PATH) could be used instead of ours (see #253). Unique names also keep our DLLs from overwriting, or being overwritten by, same-named DLLs of other NuGet packages in the shared `runtimes/win-x64/native` output folder.
+Every bundled third-party DLL is renamed to `<name>-maxrev.dll` (for example `libcrypto-3-x64-maxrev.dll`, `z-maxrev.dll`, `proj_9-maxrev.dll`), and the import tables of every packaged binary (DLLs and tools) are rewritten to match (`Rename-BundledDLLs` in `partials.psm1`, `PeImportRenamer.cs`). Windows binds imports by base name and reuses a same-named module that is already loaded, so without this a DLL from another application (already loaded, or found in System32/PATH) could be used instead of ours (see #253). Unique names also keep our DLLs from overwriting, or being overwritten by, same-named DLLs of other NuGet packages in the shared `runtimes/win-x64/native` output folder.
 
 These keep their original names (`$BundledDllKeepPatterns`): `gdal.dll` and the SWIG `*_wrap.dll` (loaded by name from managed code and by consumers), the VC++ runtime and `msodbcsql17.dll` (Microsoft-signed redistributables), `OpenCL.dll` (OS ICD loader), and any other Authenticode-signed DLL. DLLs in subdirectories, such as GDAL plugins loaded by path, keep their names too but get their imports rewritten. Code that loads a bundled DLL by its old name (for example `NativeLibrary.Load("sqlite3.dll")`) no longer binds to our copy.
 

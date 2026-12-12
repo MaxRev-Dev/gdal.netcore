@@ -66,6 +66,18 @@ def make_bundle(args):
                 if archive.read(proj_dbs[0]) != (args.proj_prefix / 'share/proj/proj.db').read_bytes():
                     raise ValueError('Packaged PROJ database differs from the staged vcpkg database')
                 print(f'Windows NuGet PROJ check passed: {proj_dll} and one matching proj.db')
+                hdf_dlls = ['hdf-maxrev.dll', 'mfhdf-maxrev.dll']
+                hdf_entries = sorted(name for name in entries
+                                     if re.fullmatch(r'(?:hdf|mfhdf|xdr)(?:-maxrev)?\.dll', Path(name).name, re.IGNORECASE))
+                if hdf_entries != [native_prefix + name for name in hdf_dlls]:
+                    raise ValueError(f'Expected the renamed HDF4 DLLs at the native root, found {hdf_entries}')
+                print('Windows NuGet HDF4 check passed: ' + ', '.join(hdf_dlls))
+                compression_dlls = ['aec-maxrev.dll', 'szip-maxrev.dll', 'z-maxrev.dll']
+                compression_entries = sorted(name for name in entries if re.fullmatch(
+                    r'(?:lib)?(?:aec|sz(?:ip)?|z|zlib\d*)(?:-maxrev)?\.dll', Path(name).name, re.IGNORECASE))
+                if compression_entries != [native_prefix + name for name in compression_dlls]:
+                    raise ValueError(f'Expected one vcpkg DLL per zlib/libaec runtime at the native root, found {compression_entries}')
+                print('Windows NuGet HDF4 compression check passed: ' + ', '.join(compression_dlls))
             for name in entries:
                 if not name.startswith(native_prefix) or name.endswith('/'):
                     continue
