@@ -15,6 +15,10 @@ on:
       skip:
         type: boolean
         required: true
+      build-number-tail:
+        description: "Package build number minus 100 (BUILD_NUMBER_BASE)"
+        type: string
+        required: true
 
 env:
   DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
@@ -132,7 +136,7 @@ jobs:
           git config --system core.longpaths true
           $maxAttempts = 5
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            ./install.ps1 -buildNumberTail ${{ github.run_number }} -preRelease $${{ inputs.is-pre-release }}
+            ./install.ps1 -buildNumberTail ${{ inputs.build-number-tail }} -preRelease $${{ inputs.is-pre-release }}
             if ($LASTEXITCODE -eq 0) {
               break
             }
@@ -240,7 +244,7 @@ jobs:
           merge-multiple: true
       
       - name: Test packages
-        run: python ../shared/scripts/ci-summary.py run --times ../build-win/.ci-build-times.txt --component Tests -- pwsh -NoProfile -Command '& ./test.ps1 -buildNumberTail ${{ github.run_number }} -preRelease $${{ inputs.is-pre-release }}'
+        run: python ../shared/scripts/ci-summary.py run --times ../build-win/.ci-build-times.txt --component Tests -- pwsh -NoProfile -Command '& ./test.ps1 -buildNumberTail ${{ inputs.build-number-tail }} -preRelease $${{ inputs.is-pre-release }}'
         shell: pwsh
 
       - name: Test summary

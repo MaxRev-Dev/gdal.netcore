@@ -4,8 +4,9 @@ The native bundle provides the GDAL and PROJ C APIs and the runtime libraries
 used by the corresponding NuGet packages. It is intended for bindings that
 compile their own glue against these binaries. Each successful platform build
 uploads a `native-bundle-<rid>` workflow artifact, including on pull requests.
-Successful publishing runs on `main` also attach all five archives and a
-`SHA256SUMS` file to the `native-v<version>` GitHub release.
+Successful release runs (a pushed `vX.Y.Z.N` tag, or a manual run with
+`publish` ticked) also attach all five archives and a `SHA256SUMS` file to the
+`native-v<version>` GitHub release. Pushes to `main` do not publish.
 
 The archive is `gdal-native-<version>-<rid>.tar.gz` for each of `win-x64`,
 `linux-x64`, `linux-arm64`, `osx-x64`, and `osx-arm64`. Its version is the
