@@ -15,6 +15,10 @@ on:
       skip:
         type: boolean
         required: true
+      build-number-tail:
+        description: "Package build number minus 100 (BUILD_NUMBER_BASE)"
+        type: string
+        required: true
 
 env:
   DOCKER_REGISTRY: ghcr.io/maxrev-dev
@@ -103,7 +107,7 @@ jobs:
           file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
           build-args: |
-            BUILD_NUMBER_TAIL=${{ github.run_number }}
+            BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }}
             PRERELEASE=${{ inputs.is-pre-release }}
             DOTNET_VERSION=${{ inputs.dotnet-version }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -122,7 +126,7 @@ jobs:
           file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
           build-args: |
-            BUILD_NUMBER_TAIL=${{ github.run_number }}
+            BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }}
             PRERELEASE=${{ inputs.is-pre-release }}
             DOTNET_VERSION=${{ inputs.dotnet-version }}
             DOTNET_INSTALL_DIR=/build/ci/cache/.dotnet
@@ -304,7 +308,7 @@ jobs:
         run: |
           docker buildx build --load --platform=${{ matrix.os }} \
             --progress=plain -t maxrev-dev/gdal.netcore.tester.${{ matrix.arch }}:latest \
-            --build-arg BUILD_NUMBER_TAIL=${{ github.run_number }} \
+            --build-arg BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }} \
             --build-arg BUILD_ARCH=${{ matrix.arch }} \
             --build-arg PRERELEASE=${{ inputs.is-pre-release }} \
             -f '${{ github.workspace }}/ci/Dockerfile.unix.test' \
@@ -316,7 +320,7 @@ jobs:
           python3 '${{ github.workspace }}/shared/scripts/ci-summary.py' run --times '${{ github.workspace }}/build-unix/.ci-build-times.txt' --component Tests -- docker run --rm \
             --volume '${{ github.workspace }}/build-unix/test-results:/build/test-results' \
             --env TEST_RESULTS_DIR=/build/test-results \
-            --env BUILD_NUMBER_TAIL=${{ github.run_number }} \
+            --env BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }} \
             --env BUILD_ARCH=${{ matrix.arch }} \
             --env PRERELEASE=${{ inputs.is-pre-release }} \
             -t maxrev-dev/gdal.netcore.tester.${{ matrix.arch }}:latest
@@ -370,7 +374,7 @@ jobs:
 
       - name: Build bundle
         run: |
-          make -f publish-makefile pack-bundle-only CAT_NAME=unix PRERELEASE=${{ inputs.is-pre-release }} BUILD_NUMBER_TAIL=${{ github.run_number }}
+          make -f publish-makefile pack-bundle-only CAT_NAME=unix PRERELEASE=${{ inputs.is-pre-release }} BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }}
 
       - name: Store packages as artifact
         uses: actions/upload-artifact@v7.0.2

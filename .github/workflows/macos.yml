@@ -15,6 +15,10 @@ on:
       skip:
         type: boolean
         required: true
+      build-number-tail:
+        description: "Package build number minus 100 (BUILD_NUMBER_BASE)"
+        type: string
+        required: true
 
 env:
   DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet/
@@ -170,7 +174,7 @@ jobs:
 
       - name: Create packages
         run: |
-          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Pack -- make -f publish-makefile pack BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Pack -- make -f publish-makefile pack BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }} PRERELEASE=${{ inputs.is-pre-release }}
 
       - name: Build summary
         if: always()
@@ -272,7 +276,7 @@ jobs:
 
       - name: Test packages
         run: |
-          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Tests -- make -f test-makefile BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ github.run_number }} PRERELEASE=${{ inputs.is-pre-release }}
+          python3 ../shared/scripts/ci-summary.py run --times ../build-osx/.ci-build-times.txt --component Tests -- make -f test-makefile BUILD_ARCH=${{ matrix.arch }} BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }} PRERELEASE=${{ inputs.is-pre-release }}
 
       - name: Test summary
         if: always()
@@ -310,7 +314,7 @@ jobs:
 
       - name: Build bundle
         run: |
-          make -f publish-makefile pack-bundle-only CAT_NAME=osx PRERELEASE=${{ inputs.is-pre-release }} BUILD_NUMBER_TAIL=${{ github.run_number }}
+          make -f publish-makefile pack-bundle-only CAT_NAME=osx PRERELEASE=${{ inputs.is-pre-release }} BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }}
 
       - name: Store packages as artifact
         uses: actions/upload-artifact@v7.0.2

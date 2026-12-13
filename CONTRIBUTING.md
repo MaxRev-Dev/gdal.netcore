@@ -18,8 +18,8 @@ changes need the relevant native builds and package tests before release.
 - `tests/`: xUnit tests, console/CLI smoke applications, Azure Functions and
   .NET Framework examples, and generated driver inventories.
 - `.github/workflows/`: `main.yml` calls the three platform workflows, gathers
-  their artifacts, tests the Universal bundle, publishes packages and tags
-  successful release builds on `main`.
+  their artifacts and tests the Universal bundle. It publishes packages only
+  for a release (see [Releasing](#releasing)).
 
 Each platform builds PROJ, GDAL and its dependencies, generates C# bindings with
 SWIG, collects native libraries and creates NuGet packages. Build trees live in
@@ -104,6 +104,24 @@ prerelease flag; see [`shared/bundle/base.opt`](shared/bundle/base.opt).
 CI passes its run number as `BUILD_NUMBER_TAIL` (PowerShell: `-buildNumberTail`)
 and uses the same values when testing the packages. Edit templates and shared
 inputs rather than generated `package-build/` projects.
+
+## Releasing
+
+Pushes to `main` and pull requests build and test; they publish nothing.
+A release publishes all NuGet packages and the `native-v<version>` bundles at
+one version, built from one commit on all platforms (`[skip <os>]` tags are
+ignored for releases). Start one in either way:
+
+- Push a tag that names the version, for example
+  `git tag v3.13.4.690 && git push origin v3.13.4.690`. The GDAL part must
+  match `GDAL_VERSION` in `shared/GdalCore.opt`, the commit must be on `main`
+  (or the matching `vX.Y.Z` branch), and the build number must be higher than
+  the newest one on nuget.org.
+- Run **Bundle packages** manually on `main` with `publish` ticked. The build
+  number is 100 + the run number, and the run tags `v<version>` itself.
+
+If a push to nuget.org fails part way, re-run the failed job: it keeps the
+same version and skips packages that are already published.
 
 For a targeted vcpkg security fix, follow the libcurl (`55ffd9b`) and brotli
 (`ca7890d`) pin commits:

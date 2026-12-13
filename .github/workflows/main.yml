@@ -2,9 +2,18 @@ name: Bundle packages
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish packages and native bundles (main or a vX.Y.Z branch only)"
+        type: boolean
+        default: false
   push:
     branches:
       - main
+    # A release tag names the exact package version, e.g. v3.13.4.690.
+    # Its GDAL part must match GDAL_VERSION in shared/GdalCore.opt.
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+.[0-9]+"
   pull_request:
     branches:
       - main
@@ -17,7 +26,7 @@ concurrency:
 env:
   DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
   DOTNET_VERSION: "10.0.x"
-  IS_PRE_RELEASE: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/v')) }}
+  IS_PRE_RELEASE: ${{ !(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/v') || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   env-context:
@@ -29,11 +38,15 @@ jobs:
       skip-unix: ${{ steps.set.outputs.skip_unix }}
       skip-windows: ${{ steps.set.outputs.skip_windows }}
       skip-osx: ${{ steps.set.outputs.skip_osx }}
+      publish: ${{ steps.release.outputs.publish }}
+      build-number-tail: ${{ steps.release.outputs.build_number_tail }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
             ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+            # Full history so a release tag can be checked against main.
+            fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
 
       - name: Test native bundle builder
         run: python3 -m unittest discover -s tests/native-bundle -v
@@ -53,7 +66,9 @@ jobs:
           # one PR commit must not skip that OS for the merged result.
           git log -1 --pretty=format:"%B" | cat
           for os in unix windows osx; do
-            if git log -1 --pretty=format:"%s" | grep -Eq "\[(skip|no) $os\]|\[$os skip\]"; then
+            # A release always builds every platform, so the published set is complete.
+            if [[ "${{ github.ref_type }}" != "tag" && "${{ inputs.publish }}" != "true" ]] && \
+               git log -1 --pretty=format:"%s" | grep -Eq "\[(skip|no) $os\]|\[$os skip\]"; then
               echo "skip_$os=true" >> $GITHUB_OUTPUT
               echo "Skip build for $os"
             else
@@ -61,6 +76,73 @@ jobs:
               echo "Building for $os"
             fi
           done
+
+      # Publishing happens only for a pushed release tag or a manual run with publish=true.
+      # Pushes to main and pull requests build and test, and publish nothing.
+      - name: Decide release and build number
+        id: release
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH_INPUT: ${{ inputs.publish }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          publish=false
+          tail="$RUN_NUMBER"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            gdal=$(sed -n 's/^GDAL_VERSION=//p' shared/GdalCore.opt)
+            if [[ ! "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)$ ]]; then
+              echo "::error::Tag $REF_NAME is not vX.Y.Z.N"; exit 1
+            fi
+            tag_gdal="${BASH_REMATCH[1]}"; build="${BASH_REMATCH[2]}"
+            if [[ "$tag_gdal" != "$gdal" ]]; then
+              echo "::error::Tag GDAL version $tag_gdal does not match GDAL_VERSION=$gdal in shared/GdalCore.opt"; exit 1
+            fi
+            if (( build <= 100 )); then
+              echo "::error::Build number $build must be above 100 (BUILD_NUMBER_BASE)"; exit 1
+            fi
+            # The tagged commit must already be on main or on the v$gdal version branch.
+            git fetch --no-tags origin main "+refs/heads/v$gdal:refs/remotes/origin/v$gdal" 2>/dev/null \
+              || git fetch --no-tags origin main
+            on_branch=false
+            for branch in origin/main "origin/v$gdal"; do
+              if git rev-parse -q --verify "$branch" >/dev/null && git merge-base --is-ancestor "$GITHUB_SHA" "$branch"; then
+                on_branch=true
+              fi
+            done
+            if [[ "$on_branch" != "true" ]]; then
+              echo "::error::Tagged commit $GITHUB_SHA is not on main or v$gdal"; exit 1
+            fi
+            publish=true
+            tail=$(( build - 100 ))
+          elif [[ "$EVENT" == "workflow_dispatch" && "$PUBLISH_INPUT" == "true" ]]; then
+            if [[ "$REF" != "refs/heads/main" && ! "$REF" =~ ^refs/heads/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Publishing runs only from main or a vX.Y.Z branch, not $REF"; exit 1
+            fi
+            publish=true
+          fi
+          # Refuse a version that is already published or older than the newest published build,
+          # so a release never silently skips packages as duplicates.
+          if [[ "$publish" == "true" ]]; then
+            gdal=$(sed -n 's/^GDAL_VERSION=//p' shared/GdalCore.opt)
+            python3 - "$gdal" "$(( tail + 100 ))" <<'PY'
+          import json, sys, urllib.request
+          gdal, build = sys.argv[1], int(sys.argv[2])
+          url = "https://api.nuget.org/v3-flatcontainer/maxrev.gdal.core/index.json"
+          versions = json.load(urllib.request.urlopen(url, timeout=60))["versions"]
+          published = [int(v.rsplit(".", 1)[1]) for v in versions
+                       if v.startswith(gdal + ".") and v.count(".") == 3 and v.rsplit(".", 1)[1].isdigit()]
+          newest = max(published, default=0)
+          if build <= newest:
+              sys.exit(f"::error::{gdal}.{build} is not newer than the published {gdal}.{newest}")
+          print(f"Releasing {gdal}.{build} (newest published {gdal}.{newest or 'none'})")
+          PY
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "build_number_tail=$tail" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish, package build number=$(( tail + 100 ))"
 
   LinuxBuild:
     needs: env-context
@@ -71,6 +153,7 @@ jobs:
       dotnet-version: ${{ needs.env-context.outputs.dotnet-version }}
       is-version-branch: ${{ fromJSON(needs.env-context.outputs.is-version-branch) }}
       skip: ${{ fromJSON(needs.env-context.outputs.skip-unix) }}
+      build-number-tail: ${{ needs.env-context.outputs.build-number-tail }}
 
   WindowsBuild:
     needs: env-context
@@ -81,6 +164,7 @@ jobs:
       dotnet-version: ${{ needs.env-context.outputs.dotnet-version }}
       is-version-branch: ${{ fromJSON(needs.env-context.outputs.is-version-branch) }}
       skip: ${{ fromJSON(needs.env-context.outputs.skip-windows) }}
+      build-number-tail: ${{ needs.env-context.outputs.build-number-tail }}
 
   MacOSBuild:
     needs: env-context
@@ -91,9 +175,12 @@ jobs:
       dotnet-version: ${{ needs.env-context.outputs.dotnet-version }}
       is-version-branch: ${{ fromJSON(needs.env-context.outputs.is-version-branch) }}
       skip: ${{ fromJSON(needs.env-context.outputs.skip-osx) }}
+      build-number-tail: ${{ needs.env-context.outputs.build-number-tail }}
 
   TestAndPushPackages:
     needs: [env-context, LinuxBuild, WindowsBuild, MacOSBuild]
+    # The Universal bundle needs all three platforms; a [skip <os>] run stops at the platform tests.
+    if: ${{ needs.env-context.outputs.skip-unix == 'false' && needs.env-context.outputs.skip-windows == 'false' && needs.env-context.outputs.skip-osx == 'false' }}
     # id-token: nuget.org trusted publishing (OIDC). contents: driver-list commit and release tag.
     permissions:
       contents: write
@@ -196,10 +283,10 @@ jobs:
 
       - name: Build bundle
         run: |
-          make -f generate-projects-makefile generate-final-bundle PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ github.run_number }}
-          make -f publish-makefile pack-bundle-final PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ github.run_number }}
+          make -f generate-projects-makefile generate-final-bundle PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ needs.env-context.outputs.build-number-tail }}
+          make -f publish-makefile pack-bundle-final PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ needs.env-context.outputs.build-number-tail }}
           echo "GDAL_VERSION=$(make -f publish-makefile get-gdal-version)" >> $GITHUB_ENV
-          echo "PACKAGES_VERSION=$(make -f publish-makefile get-package-version PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ github.run_number }})" >> $GITHUB_ENV
+          echo "PACKAGES_VERSION=$(make -f publish-makefile get-package-version PRERELEASE=${{ env.IS_PRE_RELEASE }} BUILD_NUMBER_TAIL=${{ needs.env-context.outputs.build-number-tail }})" >> $GITHUB_ENV
 
       - name: Run tests from nuget packages
         env:
@@ -247,27 +334,59 @@ jobs:
           message: "List of drivers in current version [ci skip]"
           add: "${{ github.workspace }}/tests/gdal-formats/**"
 
+      # Every package must be here at one version before the first push, so a release
+      # never goes out with one runtime ahead of or behind Core.
+      - name: Check the package set is complete
+        if: ${{ needs.env-context.outputs.publish == 'true' }}
+        run: |
+          # Packages sit in NUGET_DIR (repo root nuget/, see shared/GdalCore.opt).
+          python3 - "$PACKAGES_VERSION" <<'PY'
+          import pathlib, re, sys
+          version = sys.argv[1]
+          expected = ["MaxRev.Gdal.Core", "MaxRev.Gdal.Universal", "MaxRev.Gdal.WindowsRuntime.Minimal",
+                      "MaxRev.Gdal.LinuxRuntime.Minimal", "MaxRev.Gdal.LinuxRuntime.Minimal.x64",
+                      "MaxRev.Gdal.LinuxRuntime.Minimal.arm64", "MaxRev.Gdal.MacosRuntime.Minimal",
+                      "MaxRev.Gdal.MacosRuntime.Minimal.x64", "MaxRev.Gdal.MacosRuntime.Minimal.arm64",
+                      "MaxRev.Gdal.CLI.win-x64", "MaxRev.Gdal.CLI.linux-x64", "MaxRev.Gdal.CLI.linux-arm64",
+                      "MaxRev.Gdal.CLI.osx-x64", "MaxRev.Gdal.CLI.osx-arm64"]
+          found = {}
+          for f in pathlib.Path("../nuget").glob("MaxRev.Gdal.*.nupkg"):
+              m = re.match(r"(.+?)\.(\d+\.\d+\.\d+(?:\.|-dev\.)\d+)$", f.stem)
+              if m:
+                  found.setdefault(m.group(1), set()).add(m.group(2))
+          missing = [p for p in expected if version not in found.get(p, set())]
+          stray = sorted(f"{p} {v}" for p, vs in found.items() for v in vs if v != version)
+          if missing or stray:
+              print("::error::Incomplete or mixed package set for " + version)
+              print("missing:", missing); print("other versions:", stray)
+              sys.exit(1)
+          print(f"All {len(expected)} packages present at {version}")
+          PY
+
       # Trusted publishing: exchanges the GitHub OIDC token for a short-lived nuget.org key.
       # The nuget.org policy is bound to MaxRev-Dev/gdal.netcore, workflow main.yml, no environment.
       - name: NuGet - trusted publishing login
         id: nuget-login
-        if: ${{  github.event.pull_request.merged == true || github.ref == 'refs/heads/main' || fromJson(needs.env-context.outputs.is-version-branch) }}
+        if: ${{ needs.env-context.outputs.publish == 'true' }}
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: MaxRev
 
+      # Re-running this job after a failed push keeps the same version, and packages
+      # already on nuget.org are skipped, so a re-run completes the set.
       - name: Push packages
-        if: ${{  github.event.pull_request.merged == true || github.ref == 'refs/heads/main' || fromJson(needs.env-context.outputs.is-version-branch) }}
+        if: ${{ needs.env-context.outputs.publish == 'true' }}
         run: |
           make -f push-packages-makefile PRERELEASE=${{ env.IS_PRE_RELEASE }} INCLUDE_CORE=1 \
-            BUILD_NUMBER_TAIL=${{ github.run_number }} API_KEY_GITHUB=${{ secrets.API_KEY_GITHUB }} API_KEY_NUGET=${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+            BUILD_NUMBER_TAIL=${{ needs.env-context.outputs.build-number-tail }} API_KEY_GITHUB=${{ secrets.API_KEY_GITHUB }} API_KEY_NUGET=${{ steps.nuget-login.outputs.NUGET_API_KEY }}
 
       # Tagging used to ride on the add-and-commit step above, which skips tagging when
       # there is nothing to commit. The driver list is unchanged on most releases, so
       # that silently produced untagged published versions (3.12.4.520, 3.13.2.549).
       # Runs after the push so a release whose packages failed to publish is not tagged.
+      # A tag-triggered release already has its tag; a manual release gets one here.
       - name: Tag the release build
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ needs.env-context.outputs.publish == 'true' && github.ref_type != 'tag' }}
         working-directory: ${{ github.workspace }}
         run: |
           tag="v${{ env.PACKAGES_VERSION }}"
@@ -276,8 +395,8 @@ jobs:
           echo "tagged $tag at ${{ github.sha }}"
 
   PublishNativeBundles:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: TestAndPushPackages
+    if: ${{ needs.env-context.outputs.publish == 'true' }}
+    needs: [env-context, TestAndPushPackages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
