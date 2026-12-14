@@ -152,6 +152,10 @@ function Get-WindowsBuildSignature {
 function Get-WindowsBuildOutputFiles {
     param ([string] $Component)
 
+    if ($Component -eq 'vcpkg') {
+        Get-VcpkgInstalledLists | ForEach-Object { $_.FullName }
+        return
+    }
     $prefix = switch ($Component) {
         "hdf" { $env:HDF_INSTALL_DIR }
         "proj" { $env:PROJ_INSTALL_DIR }
@@ -185,6 +189,10 @@ function Test-WindowsBuildReuse {
 
     $outputFiles = @(Get-WindowsBuildOutputFiles -Component $Component)
     if (Test-BuildStateStamp -Component $Component -Signature $Signature -RequiredPaths $RequiredPaths -OutputFiles $outputFiles) {
+        if ($Component -eq 'vcpkg' -and -not (Test-VcpkgInstalledInventory)) {
+            return $false
+        }
+        Write-BuildInfo "$Component build signature $Signature restored from stamp"
         Write-BuildStep $Message
         $env:BUILD_TIMING_STATE = 'restored from stamp'
         return $true
@@ -328,6 +336,35 @@ function Resolve-GdalThidpartyLibs {
     exec { 7za x "$env:DOWNLOADS_DIR\$env:LIBDEFLATE_ZIP" -aoa }
     exec { 7za x "$env:DOWNLOADS_DIR\$env:LIBZSTD_ZIP" -aoa }
 }
+
+function Get-VcpkgInstalledLists {
+    $directory = Join-Path $env:VCPKG_INSTALL_ROOT 'vcpkg/info'
+    if (Test-Path -LiteralPath $directory -PathType Container) {
+        Get-ChildItem -LiteralPath $directory -Filter '*_x64-windows.list' -File -ErrorAction Stop
+    }
+}
+
+function Test-VcpkgInstalledInventory {
+    $lists = @(Get-VcpkgInstalledLists)
+    if (-not (Test-Path -LiteralPath "$env:VCPKG_INSTALL_ROOT/vcpkg/status" -PathType Leaf) -or
+        -not ($lists.Name -like 'proj_*_x64-windows.list')) {
+        Write-BuildInfo 'The vcpkg install is missing its status file or PROJ inventory'
+        return $false
+    }
+
+    $root = (Get-Item -LiteralPath $env:VCPKG_INSTALL_ROOT -ErrorAction Stop).FullName
+    foreach ($list in $lists) {
+        foreach ($entry in [IO.File]::ReadLines($list.FullName)) {
+            $path = [IO.Path]::Combine($root, $entry)
+            if (-not [IO.File]::Exists($path) -and -not [IO.Directory]::Exists($path)) {
+                Write-BuildInfo "The vcpkg install is missing $entry from $($list.Name)"
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
 function Get-VcpkgInstallation {
     param (
         [bool] $bootstrapVcpkg = $true
@@ -385,9 +422,15 @@ function Install-VcpkgPackagesSharedConfig {
         }
 
         Remove-BuildStateStamp -Component "vcpkg"
+        if ((Test-Path -LiteralPath $env:VCPKG_INSTALL_ROOT -PathType Container) -and -not (Test-VcpkgInstalledInventory)) {
+            # vcpkg can report a package as installed even when its files are missing.
+            Write-BuildStep 'Removing the incomplete vcpkg install before restoring packages'
+            Remove-Item -LiteralPath $env:VCPKG_INSTALL_ROOT -Recurse -Force -ErrorAction Stop
+        }
         Write-BuildInfo "Installing Windows dependencies from shared manifest $env:VCPKG_MANIFEST_ROOT\vcpkg.json with lock $env:VCPKG_LOCKFILE"
         exec { & nmake -f ./vcpkg-makefile.vc install_requirements }
         Confirm-CurlTlsBackends
+        if (-not (Test-VcpkgInstalledInventory)) { throw 'vcpkg installed an incomplete package tree.' }
         Save-WindowsBuildReuse -Component "vcpkg"
     }
 }
@@ -538,19 +581,27 @@ function Confirm-CurlTlsBackends {
 }
 
 function Get-ProjStageFiles {
-    "bin/proj_$($env:PROJ_VERSION.Split('.')[0]).dll"
-    'share/proj/proj.db'
-    'include/proj.h'
-    'include/proj_constants.h'
-    'include/proj_experimental.h'
-    'include/proj_symbol_rename.h'
-    'include/projapps_lib.h'
-    'include/geodesic.h'
-    $headers = (Get-Item -LiteralPath "$env:VCPKG_INSTALLED/include/proj" -ErrorAction Stop).FullName
-    Get-ChildItem -LiteralPath $headers -Recurse -File -ErrorAction Stop | Sort-Object FullName | ForEach-Object {
-        $relativePath = [IO.Path]::GetRelativePath($headers, $_.FullName).Replace('\', '/')
-        "include/proj/$relativePath"
+    $lists = @(Get-VcpkgInstalledLists | Where-Object { $_.Name -like 'proj_*_x64-windows.list' })
+    if ($lists.Count -ne 1) {
+        throw 'Expected one installed PROJ inventory for x64-windows. Reinstall the vcpkg manifest packages.'
     }
+    $headers = @(foreach ($entry in [IO.File]::ReadLines($lists[0].FullName)) {
+        if ($entry -like 'x64-windows/include/proj/*' -and -not $entry.EndsWith('/')) {
+            $entry.Substring('x64-windows/'.Length)
+        }
+    })
+    if ($headers.Count -eq 0) {
+        throw "The vcpkg PROJ inventory $($lists[0].Name) has no C++ headers under include/proj."
+    }
+    $files = @("bin/proj_$($env:PROJ_VERSION.Split('.')[0]).dll", 'share/proj/proj.db', 'include/proj.h',
+        'include/proj_constants.h', 'include/proj_experimental.h', 'include/proj_symbol_rename.h',
+        'include/projapps_lib.h', 'include/geodesic.h') + $headers
+    foreach ($file in $files) {
+        if (-not (Test-Path -LiteralPath (Join-Path $env:VCPKG_INSTALLED $file) -PathType Leaf)) {
+            throw "The vcpkg PROJ installation is incomplete. Missing $file in $env:VCPKG_INSTALLED."
+        }
+    }
+    return $files
 }
 
 function Stage-Proj {
@@ -558,6 +609,7 @@ function Stage-Proj {
 
     # SpatiaLite already links vcpkg's PROJ. Use that same installation for
     # GDAL and stage its files in the prefix consumed by the packagers.
+    $files = @(Get-ProjStageFiles)
     $version = (('MAJOR', 'MINOR', 'PATCH') | ForEach-Object {
         $match = Select-String -LiteralPath "$env:VCPKG_INSTALLED/include/proj.h" -Pattern "^#define PROJ_VERSION_$_\s+(\d+)"
         if (-not $match) { throw "Missing PROJ_VERSION_$_ in the vcpkg proj.h" }
@@ -568,7 +620,6 @@ function Stage-Proj {
     }
 
     $projDll = "proj_$($version.Split('.')[0]).dll"
-    $files = @(Get-ProjStageFiles)
     $requiredPaths = @($files | ForEach-Object { Join-Path $env:PROJ_INSTALL_DIR $_ })
     $signature = Get-WindowsBuildSignature -Component "proj"
     if (Test-WindowsBuildReuse -Component "proj" -RequiredPaths $requiredPaths -Signature $signature `

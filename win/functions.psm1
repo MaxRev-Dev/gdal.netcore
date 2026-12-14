@@ -420,7 +420,6 @@ function Test-BuildStateStamp {
         return $false
     }
 
-    Write-BuildInfo "$Component build signature $Signature restored from stamp"
     return $true
 }
 
