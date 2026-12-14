@@ -152,22 +152,12 @@ For a targeted vcpkg security fix, follow the libcurl (`55ffd9b`) and brotli
   [`ci/check-glibc-floor.sh`](ci/check-glibc-floor.sh). Explain the CVE, fixed
   version and validation in the PR, following `fix(deps): pin ...` history.
 
-## GisInternals SDK mirror
+## Windows dependency sources
 
-Windows downloads `release-1930-x64-dev.zip` from the repository's
-`deps-gisinternals-sdk` release first, falling back to GisInternals. CI caches
-the pristine zip separately from build outputs. Follow the
-[mirror refresh instructions](win/README.md#gisinternals-sdk-mirror) to run the
-manual `Mirror GisInternals SDK` workflow or upload the asset. Set
-`$script:SDK_ZIP_SHA256` in `win/partials.psm1` to the uploaded zip's checksum;
-downloads and cached zips are verified against it. `SDK_MIRROR_URL` and `SDK_URL`
-can override the download locations. The mirror release is a build dependency,
-separate from project releases.
-
-The remaining SDK dependencies are documented in
-[`win/sdk-allowlist.txt`](win/sdk-allowlist.txt). libkml now comes from vcpkg;
-its static link is checked by the GDAL configure cache guard and its runtime
-dependencies by the Windows package provenance checks.
+The Windows build uses vcpkg, GDAL's internal libraries, source-built HDF4,
+the Visual Studio redistributables, and upstream dependency archives staged
+in `build-win/third-party`. See the [Windows build instructions](win/README.md)
+for package provenance and driver regression checks.
 
 ## Tests and driver inventories
 

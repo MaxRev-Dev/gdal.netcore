@@ -1,2 +1,0 @@
-# Exact original DLL names, checked before the -maxrev rename.
-# No GisInternals SDK runtime files are allowed.

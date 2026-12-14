@@ -42,13 +42,10 @@ try {
 
     Invoke-BuildTiming 'HDF4' { Build-Hdf }
 
-    Get-GdalSdkIsAvailable
     Resolve-GdalThidpartyLibs
 
     Invoke-BuildTiming 'Stage PROJ from vcpkg' { Stage-Proj -cleanProjBuild $cleanProjBuild }
 
-    $env:INCLUDE = Add-EnvVar $env:INCLUDE "$env:SDK_PREFIX\include"
-    $env:LIB = Add-EnvVar $env:LIB "$env:SDK_PREFIX\lib"
     Invoke-BuildTiming 'GDAL and SWIG bindings' { Build-Gdal -cleanGdalBuild $cleanGdalBuild -cleanGdalIntermediate $cleanGdalIntermediate -fetchGdal $fetchGdal }
 
     $env:GDAL_VERSION = Get-GdalVersion

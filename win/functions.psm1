@@ -258,7 +258,6 @@ function New-FolderIfNotExists {
         [string] $Path
     )
     if (-Not (Test-Path -Path $Path -PathType Container)) { 
-        # create folder sdk 
         [System.IO.Directory]::CreateDirectory($Path) | Out-Null
     }      
 }
