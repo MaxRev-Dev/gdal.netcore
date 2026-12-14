@@ -14,19 +14,8 @@ function Set-GdalVariables {
     $env:VCPKG_COMMIT_VER = $vcpkgCommit
 
     $env:VS_VERSION = "Visual Studio 17 2022"
-    $env:SDK = "release-1930-x64" #2022 x64
-    $env:SDK_ZIP = "$env:SDK" + "-dev.zip"
-    # GisInternals is an unreliable, single-maintainer host that is frequently
-    # unreachable. We mirror the exact zip on this repo's GitHub releases and
-    # try that first; GisInternals stays as a fallback. Both are configurable
-    # via env vars so CI or a local build can override them.
-    if (-Not $env:SDK_MIRROR_URL) {
-        $env:SDK_MIRROR_URL = "https://github.com/MaxRev-Dev/gdal.netcore/releases/download/deps-gisinternals-sdk/$env:SDK_ZIP"
-    }
-    if (-Not $env:SDK_URL) {
-        $env:SDK_URL = "https://download.gisinternals.com/sdk/downloads/$env:SDK_ZIP"
-    }
-    $env:LIBWEBP_URL = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.3.2-windows-x64.zip"
+    $webpArchiveName = "libwebp-1.3.2-windows-x64"
+    $env:LIBWEBP_URL = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/$webpArchiveName.zip"
     $env:LIBZSTD_URL = "https://github.com/facebook/zstd/releases/download/v1.5.5/zstd-v1.5.5-win64.zip"
     $env:LIBDEFLATE_URL = "https://github.com/ebiggers/libdeflate/releases/download/v1.19/libdeflate-1.19-windows-x86_64-bin.zip"
     $env:VS_VER = "2022"
@@ -48,7 +37,6 @@ function Set-GdalVariables {
     $env:BUILD_ROOT = (Get-ForceResolvePath "$PSScriptRoot\..\build-win")
     $env:PROJ_INSTALL_DIR = (Get-ForceResolvePath "$env:BUILD_ROOT\proj-build") 
     $env:DOWNLOADS_DIR = (Get-ForceResolvePath "$env:BUILD_ROOT\downloads") 
-    $env:SDK_PREFIX = "$env:BUILD_ROOT\sdk\$env:SDK"
     $env:GDAL_SOURCE = "$env:BUILD_ROOT\gdal-source"
     $env:HDF_SOURCE = "$env:BUILD_ROOT\hdf-source"
     $env:HDF_INSTALL_DIR = "$env:BUILD_ROOT\hdf-build"
@@ -57,8 +45,6 @@ function Set-GdalVariables {
     $env:GDAL_DRIVER_PATH = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:PROJ_LIB = "$env:PROJ_INSTALL_DIR\share\proj"
     $env:GdalCmakeBuild = "$env:BUILD_ROOT\gdal-cmake-temp"
-    $env:SDK_LIB = "$env:SDK_PREFIX\lib"
-    $env:SDK_BIN = "$env:SDK_PREFIX\bin"
     $env:GDAL_INSTALL_DIR = "$env:BUILD_ROOT\gdal-build"
     $env:VCPKG_MANIFEST_ROOT = (Get-ForceResolvePath "$PSScriptRoot\..\shared")
     $env:VCPKG_INSTALL_ROOT = "$env:BUILD_ROOT\vcpkg\installed"
@@ -66,7 +52,7 @@ function Set-GdalVariables {
     $env:VCPKG_INSTALLED = "$env:VCPKG_INSTALL_ROOT\x64-windows"
     $env:VCPKG_INSTALLED_PKGCONFIG = "$env:VCPKG_INSTALLED\lib\pkgconfig"   
     
-    $env:WEBP_ROOT = Get-ForceResolvePath("$env:BUILD_ROOT\sdk\libwebp*")
+    $env:WEBP_ROOT = "$env:BUILD_ROOT\third-party\$webpArchiveName"
     $env:BUILD_ROOT = (Get-ForceResolvePath "$PSScriptRoot\..\build-win")
     $env:7Z_ROOT = (Get-ForceResolvePath "$env:BUILD_ROOT\7z")
     Add-EnvPath $env:7Z_ROOT
@@ -234,87 +220,6 @@ function Get-7ZipInstallation {
     $env:PATH += ";$env:7Z_ROOT"
 }
 
-# Pinned SHA256 of $env:SDK_ZIP (release-1930-x64-dev.zip), as uploaded to the
-# deps-gisinternals-sdk mirror release (see win/README.md). Update it together
-# with the mirror asset when the SDK version changes.
-$script:SDK_ZIP_SHA256 = "FD94691EABFD05921889E14B0BD281E4C0F5157AF3D26946B0BD5905E27E5AA0"
-
-function Get-SdkZipFrom {
-    param(
-        [Parameter(Mandatory)] [string] $Url,
-        [Parameter(Mandatory)] [string] $OutFile,
-        [string] $Label = $Url
-    )
-    $maxAttempts = 3
-    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-        try {
-            Invoke-WebRequest $Url -OutFile $OutFile -TimeoutSec 60 -MaximumRetryCount 2 -RetryIntervalSec 5
-            return $true
-        }
-        catch {
-            Write-BuildWarn "Attempt $attempt/$maxAttempts to download SDK from $Label failed: $($_.Exception.Message)"
-            if (Test-Path -Path $OutFile -PathType Leaf) {
-                Remove-Item -Path $OutFile -Force -ErrorAction SilentlyContinue
-            }
-            if ($attempt -lt $maxAttempts) {
-                Start-Sleep -Seconds 5
-            }
-        }
-    }
-    return $false
-}
-
-function Test-SdkZipChecksum {
-    param([Parameter(Mandatory)] [string] $ZipPath)
-
-    if ($script:SDK_ZIP_SHA256 -eq "TODO-PIN-SHA256-AFTER-FIRST-MIRROR-UPLOAD") {
-        Write-BuildWarn "SDK_ZIP_SHA256 is still the placeholder; skipping checksum verification"
-        return
-    }
-
-    $actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash
-    if ($actual -ne $script:SDK_ZIP_SHA256) {
-        Write-BuildError "SDK zip checksum mismatch: expected $($script:SDK_ZIP_SHA256), got $actual"
-        Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
-        throw "GDAL SDK checksum verification failed for $ZipPath"
-    }
-    Write-BuildStep "GDAL SDK checksum verified"
-}
-
-function Get-GdalSdkIsAvailable {
-    New-FolderIfNotExistsAndSetCurrentLocation $env:DOWNLOADS_DIR
-    Write-BuildStep "Checking for GDAL SDK"
-    if (-Not (Test-Path -Path $env:SDK_ZIP -PathType Leaf)) {
-        Write-BuildInfo "Downloading GDAL SDK from mirror: $env:SDK_MIRROR_URL"
-        $downloaded = Get-SdkZipFrom -Url $env:SDK_MIRROR_URL -OutFile $env:SDK_ZIP -Label "mirror"
-        if (-Not $downloaded) {
-            Write-BuildWarn "Mirror download failed, falling back to GisInternals: $env:SDK_URL"
-            $downloaded = Get-SdkZipFrom -Url $env:SDK_URL -OutFile $env:SDK_ZIP -Label "GisInternals"
-        }
-        if (-Not $downloaded) {
-            Write-BuildError "Failed to download GDAL SDK from both mirror and GisInternals"
-            throw "Unable to download GDAL SDK ($env:SDK_ZIP)"
-        }
-        Write-BuildStep "GDAL SDK was downloaded"
-    }
-
-    # The zip may have just been downloaded, restored from cache, or left behind
-    # by a prior run. Verify it every time it is about to be used, and remove it
-    # on mismatch so the next run re-downloads instead of extracting a corrupt
-    # or tampered archive.
-    Test-SdkZipChecksum -ZipPath "$env:DOWNLOADS_DIR\$env:SDK_ZIP"
-
-    New-FolderIfNotExistsAndSetCurrentLocation "$env:BUILD_ROOT\sdk"
-
-    if (-Not (Test-Path -Path "$env:BUILD_ROOT\sdk\release-*" -PathType Container)) {
-        exec { 7za x "$env:DOWNLOADS_DIR\$env:SDK_ZIP" -aoa }
-    }
-    # Remove migrated headers from the SDK include path, including on reuse.
-    Get-ChildItem -LiteralPath "$env:SDK_PREFIX/include" |
-        Where-Object { $_.Name -like 'spatialite*' -or $_.Name -in 'freexl.h', 'libxml', 'libxml2' } |
-        Remove-Item -Recurse -Force
-}
-
 function Resolve-GdalThidpartyLibs {
     New-FolderIfNotExistsAndSetCurrentLocation $env:DOWNLOADS_DIR
     Write-BuildStep "Checking for ZSTD, Webp, Deflate libraries"
@@ -331,7 +236,7 @@ function Resolve-GdalThidpartyLibs {
         Invoke-WebRequest "$env:LIBDEFLATE_URL" -OutFile "$env:LIBDEFLATE_ZIP" 
     }
     
-    New-FolderIfNotExistsAndSetCurrentLocation "$env:BUILD_ROOT\sdk"
+    New-FolderIfNotExistsAndSetCurrentLocation "$env:BUILD_ROOT\third-party"
     exec { 7za x "$env:DOWNLOADS_DIR\$env:LIBWEBP_ZIP" -aoa }
     exec { 7za x "$env:DOWNLOADS_DIR\$env:LIBDEFLATE_ZIP" -aoa }
     exec { 7za x "$env:DOWNLOADS_DIR\$env:LIBZSTD_ZIP" -aoa }
@@ -738,28 +643,17 @@ function Get-GdalOpenExrCMakeEntries {
 function Confirm-GdalCMakeCache {
     param([string] $CacheFile, [string[]] $OpenExrEntries, [string[]] $SpatialiteEntries, [string[]] $HdfEntries)
 
-    # Fail early if a migrated dependency resolves to the SDK, including any
-    # KML entry (also pkg-config results). The DLL check cannot detect SDK
-    # headers or static libkml/libgeotiff libraries.
     if (-not (Test-Path -LiteralPath $cacheFile -PathType Leaf)) {
         throw "CMakeCache.txt not found at $cacheFile"
-    }
-    $leaked = Select-String -Path $cacheFile -Pattern "^[^:=]*(?:HDF[45]|netCDF|CFITSIO|XercesC|GeoTIFF|EXPAT|ZLIB|KML|SPATIALITE|FREEXL|LIBXML2)[^:=]*:[^=]+=.*(?:[\\/]build-win[\\/]sdk[\\/]|$([regex]::Escape($env:SDK)))" |
-        Where-Object { $_.Line -notmatch "^#" }
-    if ($leaked) {
-        $leaked | ForEach-Object { Write-BuildError $_.Line }
-        throw "CMake resolved a migrated dependency from the SDK."
     }
     # GDAL's option() turns the -D value into a typed BOOL entry; requiring the
     # type proves GDAL consumed the option, not just that we passed it.
     if (-not (Select-String -Path $cacheFile -Pattern "^GDAL_USE_GEOTIFF_INTERNAL:BOOL=(ON|TRUE|1)$" -Quiet)) {
         throw "GDAL_USE_GEOTIFF_INTERNAL is not a configured BOOL set to ON: GDAL would link an external libgeotiff."
     }
-    Write-BuildStep "Verified CMake cache: HDF5/netCDF/CFITSIO/Xerces point to vcpkg; GDAL_USE_GEOTIFF_INTERNAL is ON and no GeoTIFF entry comes from the SDK"
+    Write-BuildStep "Verified CMake cache: GDAL uses its internal GeoTIFF library"
 
-    # The MSVC port is static. Check the actual cache paths rather than relying
-    # on DLL collection to detect an SDK libkml fallback. Normalize separators
-    # because CMake stores Windows paths with forward slashes.
+    # The libkml port is static, so verify its paths at configure time.
     $vcpkgPrefix = $env:VCPKG_INSTALLED.Replace('\', '/')
     $cacheLines = @(Get-Content -LiteralPath $cacheFile | ForEach-Object { $_.Replace('\', '/') })
     foreach ($entry in @(
@@ -845,14 +739,8 @@ function Build-Gdal {
         [bool] $fetchGdal = $true
     )
     Set-GdalVariables 
-    $env:PATH = "$env:PROJ_INSTALL_DIR\bin;$env:VCPKG_INSTALLED\bin;$env:HDF_INSTALL_DIR\bin;$env:SDK_BIN;$env:PATH"
+    $env:PATH = "$env:PROJ_INSTALL_DIR\bin;$env:VCPKG_INSTALLED\bin;$env:HDF_INSTALL_DIR\bin;$env:PATH"
     $env:CMAKE_INSTALL_PREFIX = "-DCMAKE_INSTALL_PREFIX=$env:GDAL_INSTALL_DIR"
-    # libmysql must resolve from vcpkg, not from the GisInternals SDK: the SDK still
-    # ships MySQL 8.1.0, an EOL "innovation" release (see issue #245). Pin both
-    # MYSQL_LIBRARY and MYSQL_INCLUDE_DIR to the vcpkg prefix so the SDK copy cannot
-    # be picked up via CMAKE_PREFIX_PATH. GDAL_USE_MYSQL=ON below only catches "not
-    # found at all"; the packaged-DLL check after Get-CollectDeps is what catches
-    # "found the SDK copy instead".
     $env:MYSQL_LIBRARY = "-DMYSQL_LIBRARY=$env:VCPKG_INSTALLED\lib\libmysql.lib"
     $env:MYSQL_INCLUDE_DIR_ARG = "-DMYSQL_INCLUDE_DIR=$env:VCPKG_INSTALLED\include\mysql"
     $env:WEBP_INCLUDE = "-DWEBP_INCLUDE_DIR=$env:WEBP_ROOT\include"
@@ -863,24 +751,15 @@ function Build-Gdal {
     $env:TIFF_INCLUDE_DIR = "-DTIFF_INCLUDE_DIR=$env:VCPKG_INSTALLED\include\tiff"
     $env:TIFF_LIBRARY = "-DTIFF_LIBRARY_RELEASE=$env:VCPKG_INSTALLED\lib\tiff.lib"
 
-    # libpq must resolve from vcpkg, not from the GisInternals SDK: the SDK still
-    # ships PostgreSQL 14.0 (see issue #241). PostgreSQL_ROOT is searched ahead of
-    # CMAKE_PREFIX_PATH. Deliberately not named $env:PostgreSQL_ROOT - CMake also
-    # reads that as an environment variable and would pick up the "-D..." text.
-    # GDAL_USE_POSTGRESQL=ON below only catches "not found at all"; the packaged-DLL
-    # check after Get-CollectDeps is what catches "found the SDK copy instead".
+    # Use the command-line root so the environment variable remains available to CMake.
     $env:PG_ROOT_ARG = "-DPostgreSQL_ROOT=$env:VCPKG_INSTALLED"
 
-    # Pin both headers and import library to vcpkg so CMake cannot mix them
-    # with the older Xerces installation in the GisInternals SDK.
     $env:XERCES_INCLUDE_ARG = "-DXercesC_INCLUDE_DIR:PATH=$env:VCPKG_INSTALLED\include"
     $env:XERCES_LIBRARY_ARG = "-DXercesC_LIBRARY:FILEPATH=$env:VCPKG_INSTALLED\lib\xerces-c_3.lib"
 
     # The vcpkg HDF5 port supplies the shared szip runtime via libaec and
     # its cpp feature supplies the C++ API requested when GDAL detects KEA.
     #
-    # HDF5_ROOT restricts FindHDF5 to vcpkg. Without it, FindHDF5 mixes SDK
-    # headers (1.12.0) with vcpkg libraries (2.x) - an ABI-incompatible combination.
     # HDF5_ROOT alone makes FindHDF5 find the 2.x config file and read the version,
     # but HDF5 2.x's hdf5-config.cmake sets variables with a lowercase "hdf5_"
     # prefix that FindHDF5 doesn't map to the expected uppercase "HDF5_INCLUDE_DIR",
@@ -948,16 +827,10 @@ function Build-Gdal {
         Remove-Item "$env:GdalCmakeBuild\CMakeCache.txt"  -ErrorAction SilentlyContinue
     }
 
-    # PATCH 1: replace build root of SDK with our own
-    Set-ReplaceContentInFiles -Path $env:SDK_PREFIX `
-        -FileFilter "*.pc", "*.cmake", "*.opt" `
-        -What "E:/buildsystem/$env:SDK", "E:\buildsystem\$env:SDK" `
-        -With $env:SDK_PREFIX.Replace("\", "/")  
-
     Set-Location "$env:GDAL_SOURCE"
 
     Remove-Item -Path $env:GDAL_SOURCE/autotest -Recurse -Force  -ErrorAction SilentlyContinue
-    # PATCH 2: apply patch to cmake pipeline. remove redundant compile steps
+    # Apply the CMake patch to remove redundant compile steps.
     git apply "$PSScriptRoot\..\shared\patch\CMakeLists.txt.patch"
     # Check the reverse patch first so a retry with -fetchGdal:$false can use
     # the already-patched source tree.
@@ -1020,9 +893,6 @@ function Build-Gdal {
     # OpenEXRCore uses vcpkg's libdeflate DLL. Keep GDAL's optional direct
     # libdeflate support disabled, as in the existing Windows build.
 
-    # libgeotiff comes from GDAL's internal copy, as on Linux and macOS, not from
-    # the GisInternals SDK (libgeotiff 1.7.1). GeoTIFF lookup is disabled to
-    # keep SDK GeoTIFF_* entries out of the cache.
     # vcpkg's MSVC libkml port is static, with dynamic minizip, uriparser,
     # Expat and zlib dependencies. Pin all FindLibKML paths (including its
     # helpers) to vcpkg and reuse the existing vcpkg Expat and zlib DLLs.
@@ -1032,7 +902,7 @@ function Build-Gdal {
         $env:CMAKE_INSTALL_PREFIX -DCMAKE_BUILD_TYPE=Release -Wno-dev `
         -DCMAKE_C_FLAGS="$gdalCFlags" `
         -DCMAKE_CXX_FLAGS="$gdalCxxFlags" `
-        -DCMAKE_PREFIX_PATH="${env:VCPKG_INSTALLED};${env:SDK_PREFIX}" `
+        -DCMAKE_PREFIX_PATH="$env:VCPKG_INSTALLED" `
         -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF `
         -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF `
         -DGDAL_USE_OPENEXR=ON `
@@ -1290,15 +1160,24 @@ function Build-CsharpBindings {
     Write-BuildInfo "Output path: $outputPath"
     exec { & nmake -f collect-deps-makefile.vc }
 
-    . "$PSScriptRoot/check-sdk-leaks.ps1"
+    . "$PSScriptRoot/check-package-sources.ps1"
     $toolsOutputPath = & nmake -f collect-deps-makefile.vc get-tools-output
-    $sourceDirectories = @(Get-ChildItem -Path "$env:BUILD_ROOT/*-build" -Directory | ForEach-Object { Join-Path $_.FullName "bin" })
-    $sourceDirectories += @("$env:GDAL_INSTALL_DIR/share/csharp")
+    $outputDirectories = @("$outputPath", "$toolsOutputPath")
+    $sourceDirectories = @(
+        "$env:GDAL_INSTALL_DIR/bin",
+        "$env:GDAL_INSTALL_DIR/share/csharp",
+        "$env:PROJ_INSTALL_DIR/bin",
+        "$env:HDF_INSTALL_DIR/bin",
+        "$env:VCPKG_INSTALLED/bin"
+    )
     $sourceDirectories += @((Get-VcRuntimeDllSources).Values | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique)
-    $script:CollectedSources = Initialize-CollectedSources -OutputDirectories @("$outputPath", "$toolsOutputPath") -SourceDirectories $sourceDirectories
+    # Keep the two system locations explicitly supported by dependency collection.
+    $systemDir = [Environment]::SystemDirectory
+    $systemDlls = 'msodbcsql17.dll', 'OpenCL.dll' | ForEach-Object { Join-Path $systemDir $_ }
+    $script:CollectedSources = Initialize-CollectedSources -OutputDirectories $outputDirectories -SourceDirectories $sourceDirectories
     Get-CollectDeps "$env:GDAL_INSTALL_DIR\bin\gdal.dll" "$outputPath"
     Confirm-VcRuntimeDlls -DestinationDirectory "$outputPath"
-    Confirm-NoUnexpectedSdkFiles -OutputDirectories @("$outputPath", "$toolsOutputPath") -Sources $script:CollectedSources -SdkRoot $env:SDK_PREFIX
+    Confirm-PackagedFileSources -OutputDirectories $outputDirectories -Sources $script:CollectedSources -SourceDirectories $sourceDirectories -AllowedSourceFiles $systemDlls
 
     foreach ($dllName in @("hdf.dll", "mfhdf.dll")) {
         $sourceDll = "$env:HDF_INSTALL_DIR/bin/$dllName"
@@ -1310,9 +1189,7 @@ function Build-CsharpBindings {
     }
     Confirm-VcpkgDependencyDlls -NativeDirectory $outputPath -Component 'HDF4 JPEG' -Patterns @('^jpeg\d*\.dll$')
 
-    # Copy-DependentDLLs falls back to $env:SDK_PREFIX\bin, so a failed vcpkg
-    # resolution would silently repackage the SDK's PostgreSQL 14.0 libpq and CI
-    # would still pass. Refuse to ship anything but the vcpkg build (#241).
+    # Verify the packaged PostgreSQL client comes from vcpkg (#241).
     $vcpkgPq = "$env:VCPKG_INSTALLED\bin\libpq.dll"
     $packagedPq = Join-Path "$outputPath" "libpq.dll"
     if (-not (Test-Path $vcpkgPq) -or -not (Test-Path $packagedPq) -or
@@ -1330,8 +1207,7 @@ function Build-CsharpBindings {
     }
     Write-BuildStep "Verified packaged xerces-c_3_3.dll comes from vcpkg"
 
-    # Same guard for HDF5, netCDF and CFITSIO (#246). Copy-DependentDLLs falls back
-    # to SDK_PREFIX\bin, which still carries the old SDK builds.
+    # Verify the packaged HDF5, netCDF and CFITSIO DLLs come from vcpkg (#246).
     foreach ($dllName in @("hdf5.dll", "hdf5_hl.dll", "netcdf.dll", "cfitsio.dll", "szip.dll", "aec.dll")) {
         $vcpkgDll = "$env:VCPKG_INSTALLED\bin\$dllName"
         $packagedDll = Join-Path "$outputPath" $dllName
@@ -1349,8 +1225,7 @@ function Build-CsharpBindings {
         throw "Packaged hdf5_cpp.dll is not the vcpkg build. Expected a copy of $vcpkgHdf5Cpp (see #246)."
     }
     Write-BuildStep "Verified packaged HDF5, netCDF and CFITSIO DLLs come from vcpkg"
-    # Same guard for libmysql: the SDK ships MySQL 8.1.0 which is flagged by
-    # vulnerability scanners (see #245). Refuse anything but the vcpkg build.
+    # Verify the packaged MySQL client comes from vcpkg (#245).
     $vcpkgMysql = "$env:VCPKG_INSTALLED\bin\libmysql.dll"
     $packagedMysql = Join-Path "$outputPath" "libmysql.dll"
     if (-not (Test-Path $vcpkgMysql) -or -not (Test-Path $packagedMysql) -or
@@ -1447,8 +1322,7 @@ function Copy-DependentDLLs {
                 $dllPath = $matches[1]
                 $dllName = [System.IO.Path]::GetFileName($dllPath)
 
-                # ldd can resolve these from System32, SDK/bin or another build
-                # directory. Always take the shipped runtime from VS redist.
+                # ldd can resolve the runtime from System32 or PATH. Ship VS redist copies.
                 if ($dllName -match '^(vcruntime|msvcp|concrt|vccorlib|vcomp)\d+.*\.dll$') {
                     if ($dllName -notin (Get-VcRuntimeDllNames)) {
                         throw "Unexpected MSVC runtime dependency '$dllName'; update the explicit shipped runtime list."
@@ -1543,7 +1417,7 @@ function Get-CollectDeps {
     $env:GDAL_DRIVER_PATH = "$env:GDAL_INSTALL_DIR\share\gdal"
     $env:PROJ_LIB = "$env:PROJ_INSTALL_DIR\share\proj"
 
-    $dllDirectories = @((Get-VcRuntimeDirectory), "$env:GDAL_INSTALL_DIR\bin", "$env:PROJ_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin", "$env:SDK_PREFIX\bin")
+    $dllDirectories = @((Get-VcRuntimeDirectory), "$env:GDAL_INSTALL_DIR\bin", "$env:PROJ_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin")
     Write-BuildInfo "Using DLL directories: $dllDirectories"
 
     Write-BuildInfo "Collecting dependent DLLs for $dllFile"
@@ -1829,7 +1703,7 @@ function Write-GdalFormats {
 
     $runtimeSources = Get-VcRuntimeDllSources
     $runtimeDirectories = @((Split-Path $runtimeSources['vcruntime140.dll'] -Parent), (Split-Path $runtimeSources['vcomp140.dll'] -Parent))
-    $dllDirectories = $runtimeDirectories + @("$env:GDAL_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin", "$env:SDK_PREFIX\bin", "$env:PROJ_INSTALL_DIR\bin", "$webpRoot\bin")
+    $dllDirectories = $runtimeDirectories + @("$env:GDAL_INSTALL_DIR\bin", "$env:VCPKG_INSTALLED\bin", "$env:HDF_INSTALL_DIR\bin", "$env:PROJ_INSTALL_DIR\bin")
     $originalPath = [System.Environment]::GetEnvironmentVariable("PATH", [System.EnvironmentVariableTarget]::Process)
     $newPath = ($dllDirectories -join ";") + ";" + $originalPath 
     [System.Environment]::SetEnvironmentVariable("PATH", $newPath, [System.EnvironmentVariableTarget]::Process)
