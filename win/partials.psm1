@@ -85,25 +85,27 @@ function Get-WindowsBuildSignature {
     $root = Get-ForceResolvePath "$PSScriptRoot\.."
     # Overlay port files are build inputs: win/vcpkg-makefile.vc passes them to vcpkg install,
     # so changing one must invalidate reuse
-    $overlayPortFiles = @(Get-ChildItem -LiteralPath "$root\win\vcpkg-ports" -Recurse -File |
+    $overlayPortFiles = @(Get-ChildItem -LiteralPath "$root/win/vcpkg-ports" -Recurse -File |
         Sort-Object FullName | ForEach-Object { $_.FullName })
-    $commonInputs = Get-FileSignatures -Paths (@(
-        "$root\shared\GdalCore.opt",
-        "$root\win\install.ps1",
-        "$root\win\fetch-makefile.vc",
-        "$root\win\partials.psm1",
-        "$root\win\vc-runtime.ps1",
-        "$root\win\vcpkg-makefile.vc",
-        "$root\shared\vcpkg-configuration.json",
-        "$root\shared\vcpkg-lock.json",
-        "$root\shared\patch\CMakeLists.txt.patch",
-        "$root\win\spatialite-proj-db.patch"
+    $commonInputs = Get-FileSignatures -Root $root -Paths (@(
+        "$root/shared/GdalCore.opt",
+        "$root/shared/swig.lock",
+        "$root/win/install.ps1",
+        "$root/win/fetch-makefile.vc",
+        "$root/win/functions.psm1",
+        "$root/win/partials.psm1",
+        "$root/win/vc-runtime.ps1",
+        "$root/win/vcpkg-makefile.vc",
+        "$root/shared/vcpkg-configuration.json",
+        "$root/shared/vcpkg-lock.json",
+        "$root/shared/patch/CMakeLists.txt.patch",
+        "$root/win/spatialite-proj-db.patch"
     ) + $overlayPortFiles)
 
     $manifestInput = if ($env:VCPKG_MANIFEST_HASH) {
         "vcpkg-manifest=$env:VCPKG_MANIFEST_HASH"
     } else {
-        Get-FileSignatures -Paths @("$root\shared\vcpkg.json")
+        Get-FileSignatures -Root $root -Paths @("$root/shared/vcpkg.json")
     }
 
     switch ($Component) {
@@ -122,11 +124,20 @@ function Get-WindowsBuildSignature {
                 "architecture=$env:CMAKE_ARCHITECTURE"
             )
         }
+        "proj" {
+            $projPrefix = (Get-Item -LiteralPath $env:VCPKG_INSTALLED -ErrorAction Stop).FullName
+            $projInputs = Get-ProjStageFiles | ForEach-Object { Join-Path $projPrefix $_ }
+            $componentData = @(
+                "component=proj",
+                "projVersion=$env:PROJ_VERSION"
+            ) + @(Get-FileSignatures -Root $projPrefix -Paths $projInputs)
+        }
         "gdal" {
             $componentData = @(
                 "component=gdal",
                 "gdalVersion=$env:GDAL_VERSION",
-                "gdalSource=$(Get-GitHeadOrDefault -RepositoryPath $env:GDAL_SOURCE -DefaultValue $env:GDAL_COMMIT_VER)"
+                "gdalSource=$(Get-GitHeadOrDefault -RepositoryPath $env:GDAL_SOURCE -DefaultValue $env:GDAL_COMMIT_VER)",
+                "projSignature=$(Get-WindowsBuildSignature -Component proj)"
             )
         }
         default {
@@ -134,7 +145,31 @@ function Get-WindowsBuildSignature {
         }
     }
 
-    return (@($componentData) + @($commonInputs) + @($manifestInput)) -join "`n"
+    $inputs = (@($componentData) + @($commonInputs) + @($manifestInput)) -join "`n"
+    return Get-BuildSignatureHash $inputs
+}
+
+function Get-WindowsBuildOutputFiles {
+    param ([string] $Component)
+
+    $prefix = switch ($Component) {
+        "hdf" { $env:HDF_INSTALL_DIR }
+        "proj" { $env:PROJ_INSTALL_DIR }
+        "gdal" { $env:GDAL_INSTALL_DIR }
+    }
+    if ($prefix -and (Test-Path -LiteralPath $prefix -PathType Container)) {
+        Get-ChildItem -LiteralPath $prefix -Recurse -File -Force -ErrorAction Stop | ForEach-Object { $_.FullName }
+    }
+    if ($Component -eq 'gdal') {
+        # Packaging copies the generated C# files. MSBuild's temporary files are
+        # neither needed nor checked as part of the installed GDAL outputs.
+        foreach ($binding in @('const', 'gdal', 'osr', 'ogr')) {
+            $directory = "$env:GdalCmakeBuild/swig/csharp/$binding"
+            if (Test-Path -LiteralPath $directory -PathType Container) {
+                Get-ChildItem -LiteralPath $directory -Filter '*.cs' -File -ErrorAction Stop | ForEach-Object { $_.FullName }
+            }
+        }
+    }
 }
 
 function Test-WindowsBuildReuse {
@@ -144,11 +179,12 @@ function Test-WindowsBuildReuse {
         [Parameter(Mandatory = $true)]
         [string[]] $RequiredPaths,
         [Parameter(Mandatory = $true)]
-        [string] $Message
+        [string] $Message,
+        [string] $Signature = (Get-WindowsBuildSignature -Component $Component)
     )
 
-    $signature = Get-WindowsBuildSignature -Component $Component
-    if (Test-BuildStateStamp -Component $Component -Signature $signature -RequiredPaths $RequiredPaths) {
+    $outputFiles = @(Get-WindowsBuildOutputFiles -Component $Component)
+    if (Test-BuildStateStamp -Component $Component -Signature $Signature -RequiredPaths $RequiredPaths -OutputFiles $outputFiles) {
         Write-BuildStep $Message
         $env:BUILD_TIMING_STATE = 'restored from stamp'
         return $true
@@ -160,10 +196,17 @@ function Test-WindowsBuildReuse {
 function Save-WindowsBuildReuse {
     param (
         [Parameter(Mandatory = $true)]
-        [string] $Component
+        [string] $Component,
+        [string[]] $RequiredPaths = @(),
+        [string] $Signature
     )
 
-    Save-BuildStateStamp -Component $Component -Signature (Get-WindowsBuildSignature -Component $Component)
+    $currentSignature = Get-WindowsBuildSignature -Component $Component
+    if ($Signature -and $Signature -ne $currentSignature) {
+        throw "$Component build inputs changed before the stamp could be saved."
+    }
+    Save-BuildStateStamp -Component $Component -Signature $currentSignature `
+        -RequiredPaths $RequiredPaths -OutputFiles @(Get-WindowsBuildOutputFiles -Component $Component)
 }
 
 function Get-7ZipInstallation {   
@@ -310,6 +353,7 @@ function Get-VcpkgInstallation {
         return
     }
 
+    Remove-BuildStateStamp -Component "vcpkg"
     Write-BuildStep "Checking for VCPKG installation"    
     if ($bootstrapVcpkg) {
         Get-CloneAndCheckoutCleanGitRepo https://github.com/Microsoft/vcpkg.git master $env:VCPKG_ROOT_GDAL
@@ -340,6 +384,7 @@ function Install-VcpkgPackagesSharedConfig {
             return
         }
 
+        Remove-BuildStateStamp -Component "vcpkg"
         Write-BuildInfo "Installing Windows dependencies from shared manifest $env:VCPKG_MANIFEST_ROOT\vcpkg.json with lock $env:VCPKG_LOCKFILE"
         exec { & nmake -f ./vcpkg-makefile.vc install_requirements }
         Confirm-CurlTlsBackends
@@ -492,6 +537,22 @@ function Confirm-CurlTlsBackends {
     Write-BuildInfo "curl TLS backends OK: Schannel is the default, CURL_SSL_BACKEND=openssl selects OpenSSL"
 }
 
+function Get-ProjStageFiles {
+    "bin/proj_$($env:PROJ_VERSION.Split('.')[0]).dll"
+    'share/proj/proj.db'
+    'include/proj.h'
+    'include/proj_constants.h'
+    'include/proj_experimental.h'
+    'include/proj_symbol_rename.h'
+    'include/projapps_lib.h'
+    'include/geodesic.h'
+    $headers = (Get-Item -LiteralPath "$env:VCPKG_INSTALLED/include/proj" -ErrorAction Stop).FullName
+    Get-ChildItem -LiteralPath $headers -Recurse -File -ErrorAction Stop | Sort-Object FullName | ForEach-Object {
+        $relativePath = [IO.Path]::GetRelativePath($headers, $_.FullName).Replace('\', '/')
+        "include/proj/$relativePath"
+    }
+}
+
 function Stage-Proj {
     param([bool] $cleanProjBuild = $true)
 
@@ -506,17 +567,25 @@ function Stage-Proj {
         throw "vcpkg installed PROJ $version, expected $env:PROJ_VERSION from GdalCore.opt."
     }
 
-    if ($cleanProjBuild -and (Test-Path -LiteralPath $env:PROJ_INSTALL_DIR)) {
-        Remove-Item -LiteralPath $env:PROJ_INSTALL_DIR -Recurse -Force
-    }
     $projDll = "proj_$($version.Split('.')[0]).dll"
-    foreach ($file in @("bin/$projDll", 'share/proj/proj.db', 'include/proj.h',
-            'include/proj_constants.h', 'include/proj_experimental.h',
-            'include/proj_symbol_rename.h', 'include/projapps_lib.h', 'include/geodesic.h', 'include/proj')) {
+    $files = @(Get-ProjStageFiles)
+    $requiredPaths = @($files | ForEach-Object { Join-Path $env:PROJ_INSTALL_DIR $_ })
+    $signature = Get-WindowsBuildSignature -Component "proj"
+    if (Test-WindowsBuildReuse -Component "proj" -RequiredPaths $requiredPaths -Signature $signature `
+            -Message "Skipping PROJ $version staging because cached outputs are up to date") {
+        return
+    }
+
+    Remove-BuildStateStamp -Component "proj"
+    if ($cleanProjBuild -and (Test-Path -LiteralPath $env:PROJ_INSTALL_DIR)) {
+        Remove-Item -LiteralPath $env:PROJ_INSTALL_DIR -Recurse -Force -ErrorAction Stop
+    }
+    foreach ($file in $files) {
         $destination = Join-Path $env:PROJ_INSTALL_DIR $file
         New-FolderIfNotExists (Split-Path -Parent $destination)
-        Copy-Item -LiteralPath (Join-Path $env:VCPKG_INSTALLED $file) -Destination (Split-Path -Parent $destination) -Recurse -Force
+        Copy-Item -LiteralPath (Join-Path $env:VCPKG_INSTALLED $file) -Destination $destination -Force -ErrorAction Stop
     }
+    Save-WindowsBuildReuse -Component "proj" -RequiredPaths $requiredPaths -Signature $signature
     Write-BuildStep "Staged vcpkg PROJ $version ($projDll and proj.db) from $env:VCPKG_INSTALLED"
 }
 
@@ -541,6 +610,7 @@ function Build-Hdf {
         return
     }
 
+    Remove-BuildStateStamp -Component "hdf"
     Set-Location $PSScriptRoot
     exec { nmake -f fetch-makefile.vc fetch-hdf }
     foreach ($directory in @($env:HDF_CMAKE_TMP, $env:HDF_INSTALL_DIR)) {
@@ -571,11 +641,8 @@ function Build-Hdf {
 
     Write-BuildStep "Building HDF4 $env:HDF_VERSION shared libraries"
     exec { cmake --build "$env:HDF_CMAKE_TMP" -j $env:CMAKE_PARALLEL_JOBS --config Release --target install }
-    foreach ($path in $requiredPaths) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed HDF4 file: $path" }
-    }
+    Save-WindowsBuildReuse -Component "hdf" -RequiredPaths $requiredPaths
     Write-BuildStep "Installed HDF4 $env:HDF_VERSION at $hdfPrefix"
-    Save-WindowsBuildReuse -Component "hdf"
 }
 
 function Reset-GdalSourceBindings {
@@ -774,37 +841,57 @@ function Build-Gdal {
     $env:NETCDF_ROOT_ARG = "-DnetCDF_ROOT=$env:VCPKG_INSTALLED"
     $env:CFITSIO_ROOT_ARG = "-DCFITSIO_ROOT=$env:VCPKG_INSTALLED"
 
-    if (Test-WindowsBuildReuse -Component "gdal" `
-            -RequiredPaths @(
-                "$env:GDAL_INSTALL_DIR\bin\gdal.dll",
-                "$env:GdalCmakeBuild\swig\csharp"
-            ) `
+    # The build cache omits gdal-source. Check out the source first so the stamp
+    # compares the same commit on a fresh runner and after compilation.
+    if ($fetchGdal) {
+        Set-Location $PSScriptRoot
+        Write-BuildInfo "Fetching GDAL source"
+        exec { nmake -f fetch-makefile.vc fetch-gdal }
+    }
+
+    $requiredPaths = @(
+        "$env:GDAL_INSTALL_DIR/bin/gdal.dll",
+        "$env:GDAL_INSTALL_DIR/bin/gdal.exe",
+        "$env:GDAL_INSTALL_DIR/bin/gdalinfo.exe",
+        "$env:GDAL_INSTALL_DIR/bin/ogrinfo.exe",
+        "$env:GDAL_INSTALL_DIR/bin/gdal-config",
+        "$env:GDAL_INSTALL_DIR/include/gdal.h",
+        "$env:GDAL_INSTALL_DIR/lib/gdal.lib",
+        "$env:GDAL_INSTALL_DIR/share/gdal/gdalvrt.xsd",
+        "$env:GDAL_INSTALL_DIR/share/csharp/gdalconst_wrap.dll",
+        "$env:GDAL_INSTALL_DIR/share/csharp/gdal_wrap.dll",
+        "$env:GDAL_INSTALL_DIR/share/csharp/osr_wrap.dll",
+        "$env:GDAL_INSTALL_DIR/share/csharp/ogr_wrap.dll",
+        "$env:GdalCmakeBuild/swig/csharp/const/GdalConstPINVOKE.cs",
+        "$env:GdalCmakeBuild/swig/csharp/gdal/GdalPINVOKE.cs",
+        "$env:GdalCmakeBuild/swig/csharp/osr/OsrPINVOKE.cs",
+        "$env:GdalCmakeBuild/swig/csharp/ogr/OgrPINVOKE.cs"
+    )
+    $signature = Get-WindowsBuildSignature -Component "gdal"
+    if (Test-WindowsBuildReuse -Component "gdal" -RequiredPaths $requiredPaths -Signature $signature `
             -Message "Skipping GDAL rebuild because cached outputs are up to date") {
         return
     }
 
+    Remove-BuildStateStamp -Component "gdal"
     Write-BuildStep "Configuring GDAL"
     Set-Location "$env:BUILD_ROOT"
+    Reset-GdalSourceBindings
 
     if ($cleanGdalBuild) {
         Write-BuildInfo "Cleaning GDAL build folder"
         if (Test-Path -Path "$env:BUILD_ROOT\gdal-build" -PathType Container) {
-            Remove-Item -Path "$env:BUILD_ROOT\gdal-build" -Recurse -Force  -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$env:BUILD_ROOT\gdal-build" -Recurse -Force -ErrorAction Stop
         } 
     }
     
-    if ($cleanGdalIntermediate) {
+    if ($cleanGdalIntermediate -and (Test-Path -LiteralPath $env:GdalCmakeBuild -PathType Container)) {
         Write-BuildInfo "Cleaning GDAL intermediate folder"
-        Remove-Item -Path $env:GdalCmakeBuild -Recurse -Force  -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $env:GdalCmakeBuild -Recurse -Force -ErrorAction Stop
     }
     
     Set-Location "$PSScriptRoot"
 
-    if ($fetchGdal) {
-        Write-BuildInfo "Fetching GDAL source"
-        exec { nmake -f fetch-makefile.vc fetch-gdal }
-    } 
-            
     if ((Test-Path -Path "$env:GdalCmakeBuild\CMakeCache.txt" -PathType Leaf)) {
         Write-BuildInfo "Removing build cache (CMakeCache.txt)"
         Remove-Item "$env:GdalCmakeBuild\CMakeCache.txt"  -ErrorAction SilentlyContinue
@@ -972,8 +1059,10 @@ function Build-Gdal {
 
     # remove source. this was added by GDAL
     exec { dotnet nuget remove source local }
+    # Normalize the installed script before capturing the immutable output set.
+    Write-FixShellScriptOnWindows -shellScriptPath "$env:GDAL_INSTALL_DIR/bin/gdal-config" -variableName "CONFIG_DEP_LIBS"
+    Save-WindowsBuildReuse -Component "gdal" -RequiredPaths $requiredPaths -Signature $signature
     Write-BuildStep "GDAL was built successfully"
-    Save-WindowsBuildReuse -Component "gdal"
 }
 
 function Build-GenerateProjectFiles {
@@ -1706,9 +1795,6 @@ function Write-GdalFormats {
         $rasterFormats | Set-Content $formats_path\gdal-formats-win-raster.txt -Force
         (& .\ogrinfo.exe --formats) | Set-Content $formats_path\gdal-formats-win-vector.txt -Force
 
-        # Fix windows style paths in gdal-config
-        Write-FixShellScriptOnWindows -shellScriptPath "$env:GDAL_INSTALL_DIR\bin\gdal-config" -variableName "CONFIG_DEP_LIBS"
-        
         (& $env:GitBash -c "./gdal-config --formats") | Set-Content -Path "$formats_path\gdal-formats-win.txt" -Force
     }
     catch {

@@ -104,6 +104,7 @@ jobs:
             build-win/gdal-build/
             build-win/gdal-cmake-temp/swig/csharp/
             build-win/hdf-build/
+            build-win/proj-build/
             build-win/vcpkg/
             !build-win/vcpkg/buildtrees/
             !build-win/vcpkg/downloads/

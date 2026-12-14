@@ -350,18 +350,19 @@ function Get-BuildStateStampPath {
 function Get-FileSignatures {
     param (
         [Parameter(Mandatory = $true)]
-        [string[]] $Paths
+        [string[]] $Paths,
+        [Parameter(Mandatory = $true)]
+        [string] $Root
     )
 
-    $signatures = @()
-    foreach ($path in $Paths) {
-        $resolvedPath = Get-ForceResolvePath $path
-        if (Test-Path -Path $resolvedPath) {
-            $hash = (Get-FileHash -Path $resolvedPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            $signatures += "$resolvedPath=$hash"
+    $signatures = foreach ($path in $Paths) {
+        $relativePath = [IO.Path]::GetRelativePath($Root, $path).Replace('\', '/')
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            "$relativePath=$hash"
         }
         else {
-            $signatures += "$resolvedPath=missing"
+            "$relativePath=missing"
         }
     }
 
@@ -392,23 +393,59 @@ function Test-BuildStateStamp {
         [string] $Component,
         [Parameter(Mandatory = $true)]
         [string] $Signature,
-        [string[]] $RequiredPaths = @()
+        [string[]] $RequiredPaths = @(),
+        [string[]] $OutputFiles = @()
     )
 
     foreach ($path in $RequiredPaths) {
-        $resolvedPath = Get-ForceResolvePath $path
-        if (-Not (Test-Path -Path $resolvedPath)) {
+        if (-not (Test-Path -LiteralPath $path)) {
+            Write-BuildInfo "$Component build signature $Signature has a missing output: $path"
             return $false
         }
     }
 
     $stampPath = Get-BuildStateStampPath -Component $Component
-    if (-Not (Test-Path -Path $stampPath -PathType Leaf)) {
+    if (-not (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
+        Write-BuildInfo "$Component build signature $Signature has no saved stamp"
         return $false
     }
 
-    $savedSignature = (Get-Content -Path $stampPath -Raw).Trim()
-    return $savedSignature -eq $Signature.Trim()
+    $stamp = @(Get-Content -LiteralPath $stampPath)
+    if ($stamp.Count -ne 2 -or $stamp[0] -ne $Signature) {
+        Write-BuildInfo "$Component build signature $Signature differs from saved stamp"
+        return $false
+    }
+    if ($stamp[1] -ne (Get-BuildStateOutputSignature -OutputFiles $OutputFiles)) {
+        Write-BuildInfo "$Component build signature $Signature has incomplete or changed outputs"
+        return $false
+    }
+
+    Write-BuildInfo "$Component build signature $Signature restored from stamp"
+    return $true
+}
+
+function Get-BuildStateOutputSignature {
+    param ([string[]] $OutputFiles = @())
+
+    $entries = if ($OutputFiles.Count -gt 0) {
+        Get-FileSignatures -Root $env:BUILD_ROOT -Paths ($OutputFiles | Sort-Object -CaseSensitive)
+    }
+    return Get-BuildSignatureHash ($entries -join "`n")
+}
+
+function Get-BuildSignatureHash {
+    param ([string] $Value)
+
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Value)))
+}
+
+function Remove-BuildStateStamp {
+    param ([Parameter(Mandatory = $true)] [string] $Component)
+
+    $stampPath = Get-BuildStateStampPath -Component $Component
+    if (Test-Path -LiteralPath $stampPath) {
+        Remove-Item -LiteralPath $stampPath -Force -ErrorAction Stop
+    }
 }
 
 function Save-BuildStateStamp {
@@ -416,10 +453,28 @@ function Save-BuildStateStamp {
         [Parameter(Mandatory = $true)]
         [string] $Component,
         [Parameter(Mandatory = $true)]
-        [string] $Signature
+        [string] $Signature,
+        [string[]] $RequiredPaths = @(),
+        [string[]] $OutputFiles = @()
     )
+
+    foreach ($path in $RequiredPaths) {
+        if (-not (Test-Path -LiteralPath $path)) {
+            throw "Cannot save $Component build stamp because an output is missing: $path"
+        }
+    }
 
     New-FolderIfNotExists $env:BUILD_ROOT
     $stampPath = Get-BuildStateStampPath -Component $Component
-    Set-Content -Path $stampPath -Value $Signature -NoNewline
+    $temporaryPath = "$stampPath.$([Guid]::NewGuid()).tmp"
+    $outputSignature = Get-BuildStateOutputSignature -OutputFiles $OutputFiles
+    try {
+        Set-Content -LiteralPath $temporaryPath -Value @($Signature, $outputSignature) -ErrorAction Stop
+        [IO.File]::Move($temporaryPath, $stampPath, $true)
+    }
+    finally {
+        if (Test-Path -LiteralPath $temporaryPath) {
+            Remove-Item -LiteralPath $temporaryPath -Force
+        }
+    }
 }
