@@ -5,13 +5,10 @@
 # a newer glibc than the oldest distro we still target, and a single dependency that
 # pulls in a newer symbol raises the runtime requirement for the whole package.
 #
-# That is why shared/vcpkg.json holds expat below 2.8. expat has called arc4random in
-# xmlparse.c since well before 2.8 (it is there in 2.7.4), so the version alone is not
-# the issue; what changed is that 2.8.0 added CMake detection for it
-# (EXPAT_WITH_ARC4RANDOM, default AUTO). vcpkg builds expat with CMake, so 2.7.x never
-# links it, while 2.8.0+ resolves AUTO to ON against a glibc 2.36 base and imports
-# arc4random_buf@GLIBC_2.36. To un-pin, build expat with
-# -DEXPAT_WITH_ARC4RANDOM=OFF -DEXPAT_WITH_ARC4RANDOM_BUF=OFF and keep this gate green.
+# expat is the known example: since 2.8.0 its CMake build detects arc4random
+# (EXPAT_WITH_ARC4RANDOM and EXPAT_WITH_ARC4RANDOM_BUF, default AUTO), so against a
+# glibc 2.36 base it would import arc4random_buf@GLIBC_2.36. The Linux triplet in
+# unix/vcpkg-makefile turns both off, and expat falls back to getrandom (GLIBC_2.25).
 #
 # This gate must never pass without having actually read symbol versions: a wrong path,
 # an unreadable file, or a readelf that fails all exit 2 rather than reporting success.

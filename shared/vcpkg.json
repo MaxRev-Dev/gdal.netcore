@@ -9,7 +9,7 @@
     },
     {
       "name": "expat",
-      "version": "2.7.5"
+      "version": "2.11.0"
     },
     {
       "$comment": "Windows builds curl from the overlay port win/vcpkg-ports/curl (upstream 8.22.0#1 plus our patch, marked port-version 2) and the overlay wins over this override there. When bumping curl, update this override and the overlay together; the Windows build fails if their versions differ.",
@@ -21,6 +21,14 @@
       "name": "brotli",
       "version": "1.2.1",
       "port-version": 0
+    },
+    {
+      "name": "openssl",
+      "version": "3.5.10"
+    },
+    {
+      "name": "sqlite3",
+      "version": "3.55.0"
     }
   ],
   "features": {
