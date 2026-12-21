@@ -106,7 +106,7 @@ jobs:
 
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@2026.12.07.1
+        uses: Homebrew/actions/setup-homebrew@2026.12.16.1
 
       - name: Install CMake
         run: |
