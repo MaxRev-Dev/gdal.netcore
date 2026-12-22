@@ -26,18 +26,27 @@ build: linkall
 # 1: libferry stages the native files (libferry.sh). 0: go back to the ldd copy and
 # unique-native-names.sh rename, here or with `make -f collect-deps-makefile USE_LIBFERRY=0`.
 USE_LIBFERRY=1
+COMPARE_ROOT=$(BUILD_ROOT)/old-path-package
 
 ifeq ($(USE_LIBFERRY),0)
 STAGE_NATIVE=copy-deps copy-tools rename-native
 else
 STAGE_NATIVE=libferry-native
+COMPARE_NATIVE=compare-old-path
 endif
 
-linkall: initdirs $(STAGE_NATIVE) copy-projdb collect-bindings verify-native
+linkall: initdirs $(STAGE_NATIVE) copy-projdb collect-bindings verify-native $(COMPARE_NATIVE)
 	@echo "Libraries patched successfully"
 
 libferry-native:
 	bash ./libferry.sh $(PACKAGE_BUILD_ROOT)
+
+# Temporary: rebuilds the native files the old way in a folder that is never packaged
+# and fails on any unexpected difference.
+compare-old-path:
+	$(MAKE) -f collect-deps-makefile PACKAGE_BUILD_ROOT=$(COMPARE_ROOT) initdirs copy-deps copy-tools rename-native
+	bash ./compare-native.sh $(COMPARE_ROOT) $(PACKAGE_BUILD_ROOT) $(RID)
+	rm -rf $(COMPARE_ROOT)
 
 # Both ways rename every bundled library except libgdal, the *_wrap libs and libgomp to
 # <name>-maxrev (issue #9), set the SONAME to match and rewrite DT_NEEDED and

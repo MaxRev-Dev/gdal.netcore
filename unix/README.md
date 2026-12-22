@@ -105,6 +105,8 @@ To go back to the `ldd` copy and `unique-native-names.sh rename`, set `USE_LIBFE
 ```bash
 make -f collect-deps-makefile BUILD_ARCH=arm64 USE_LIBFERRY=0
 ```
+For now every libferry build also runs that old path into `build-unix/old-path-package`, which is never packaged, and `compare-native.sh` fails the build if the two differ in the file set, file types and modes, in the SONAME, NEEDED, RUNPATH, version needs, dynamic symbols, `.text` or `.rodata` of an ELF file, or in the content of any other file. The only difference it allows is the second RUNPATH entry that the old path gives the libraries.
+
 With either path, `unique-native-names.sh verify` then fails the build if a bundled library still ships under its original name, or any packaged binary needs an original name or a library that is neither packaged nor part of glibc and the GCC runtime; `unique-native-names.sh smoke` loads the result and runs `gdalinfo` and `gdalsrsinfo`. CI runs `verify` again on the finished packages:
 ```bash
 ./unique-native-names.sh verify ../nuget/*.nupkg
