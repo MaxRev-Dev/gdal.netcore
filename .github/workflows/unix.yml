@@ -20,8 +20,11 @@ on:
         type: string
         required: true
 
-# The builder image is only loaded locally here and never pushed.
+env:
+  DOCKER_REGISTRY: ghcr.io/maxrev-dev
+
 permissions:
+  packages: write
   contents: read
 
 jobs:
@@ -66,6 +69,26 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4.4.1
 
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+          logout: false
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            ${{ env.DOCKER_REGISTRY }}/gdal.netcore.builder.${{ matrix.arch }}
+          tags: |
+            type=sha
+            type=ref,event=branch
+            type=ref,event=pr
+            latest
+
       # The published final stage omits installed headers. Add just those files
       # from the already-built package stage without rebuilding GDAL or shipping
       # the large intermediate build tree in the builder image.
@@ -74,12 +97,12 @@ jobs:
           cp ci/Dockerfile.unix "$RUNNER_TEMP/Dockerfile.native"
           printf '\nFROM final AS native-bundle-outputs\nCOPY --from=package-stage /build/build-unix/gdal-build/include /build/native-inputs/gdal/include\nCOPY --from=package-stage /build/build-unix/proj-build/include /build/native-inputs/proj/include\n' >> "$RUNNER_TEMP/Dockerfile.native"
 
-      - name: Build and load on GH runner
+      - name: Build and push on GH runner
+        id: build
         uses: docker/build-push-action@v7
         if: ${{ !contains(matrix.actions-runner, 'self-hosted') }}
         with:
-          load: true
-          push: false
+          push: true
           context: ${{ github.workspace }}
           file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
@@ -87,17 +110,18 @@ jobs:
             BUILD_NUMBER_TAIL=${{ inputs.build-number-tail }}
             PRERELEASE=${{ inputs.is-pre-release }}
             DOTNET_VERSION=${{ inputs.dotnet-version }}
-          tags: gdal.netcore.builder.${{ matrix.arch }}:local
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ steps.build-cache.outputs.scope }}
           cache-to: type=gha,scope=${{ steps.build-cache.outputs.scope }},mode=max
 
-      - name: Build and load on local runner
+      - name: Build and push on local runner
         uses: docker/build-push-action@v7
         if: ${{ contains(matrix.actions-runner, 'self-hosted') }}
         with:
           load: true
           push: false
-          tags: gdal.netcore.builder.${{ matrix.arch }}:local
+          tags: ${{ env.DOCKER_REGISTRY }}/gdal.netcore.builder.${{ matrix.arch }}:latest
           context: .
           file: ${{ runner.temp }}/Dockerfile.native
           platforms: ${{ matrix.os }}
@@ -113,7 +137,11 @@ jobs:
       - name: Extract artifacts
         run: |
           chmod +x '${{ github.workspace }}/ci/extract-container-artifacts.sh'
-          container=$(docker create --pull never gdal.netcore.builder.${{ matrix.arch }}:local)
+          # Pin to this run's pushed digest: the shared :latest tag can be overwritten
+          # by a concurrent run between push and extract. Local runners load the image.
+          image=${{ env.DOCKER_REGISTRY }}/gdal.netcore.builder.${{ matrix.arch }}
+          if [ -n "${{ steps.build.outputs.digest }}" ]; then image="$image@${{ steps.build.outputs.digest }}"; else image="$image:latest"; fi
+          container=$(docker create "$image")
           mkdir -p build-unix
           docker cp "$container:/build/build-unix/.ci-build-times.txt" build-unix/.ci-build-times.txt || true
           mkdir -p native-inputs/gdal native-inputs/proj
