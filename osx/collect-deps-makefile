@@ -5,7 +5,6 @@ ifeq ($(RID),)
 RID=osx-arm64
 endif
 
-BUILD_BASE_LIB=$(GDAL_BUILD)/lib
 SHELL=/bin/bash
 # Prefer persisted bindings in gdal-build (survives cache restore)
 # Fall back to cmake-temp for fresh builds where gdal-build/swig doesn't exist yet
@@ -15,36 +14,17 @@ else
 BINDINGS_SOURCE=$(BUILD_ROOT)/gdal-cmake-temp/swig/csharp
 endif
 
-# codesining requires paid certificate, so we will use ad-hoc signing to avoid issues with macOS Gatekeeper
-CODESIGN_IDENTITY?=-
-
-# output helper
-define \n
-
-
-endef
-
 all: build
 
 OUTPUT = $(PACKAGE_BUILD_ROOT)/runtimes/$(RID)/native
 TOOLS_OUTPUT = $(PACKAGE_BUILD_ROOT)/tools/$(RID)
 BUILD_BASE = $(BASE)/bindings
-WRAP_TARGETS = $(wildcard $(BINDINGS_SOURCE)/lib*.dylib)
-
-echo-targets: $(WRAP_TARGETS)
-	WRAP_TARGETS_1=$(addprefix  -x , $(notdir $(WRAP_TARGETS)))
-	@echo $(WRAP_TARGETS_1)
-
-.PHONY: force
-$(WRAP_TARGETS): force
-	@echo $(@F)
-
 
 build: linkall
 	@echo "Bindings and drivers are ready to packaging!"
 	$(MAKE) -f gdal-makefile formats-output
 
-linkall: initdirs copy-projdb collect-bindings copy-deps copy-tools unique-native-names
+linkall: initdirs stage-native copy-projdb collect-bindings verify-native
 	@echo "Libraries patched successfully"
 
 clean:
@@ -70,60 +50,22 @@ collect-bindings:
 	mkdir -p $(BUILD_BASE)/osr/ && cp -fRL $(BINDINGS_SOURCE)/osr/*.cs $(BUILD_BASE)/osr/
 	mkdir -p $(BUILD_BASE)/ogr/ && cp -fRL $(BINDINGS_SOURCE)/ogr/*.cs $(BUILD_BASE)/ogr/
 
-copy-deps:
-#	including all deps installed in this repo
-#	and some external dependencies
-#	1. copy gdal.dylib.XX
-#	2. get deps inlcuding PROJ and LD_LIBRARY_PATH
-#	3. copy to output
-#	NuGet does not preserve symlinks. unique-native-names ships one real GDAL
-#	binary as libgdal.<major>.dylib with its public @rpath ABI install ID and
-#	points bundled consumers at it, so external GDAL plugins can still load it.
-	cp -rfL $(BINDINGS_SOURCE)/*.dylib $(OUTPUT)/
+# libferry copies libgdal, the wrappers, the tools and every library they need, renames
+# the bundled ones to <name>-maxrev (issue #9) and gives all of them an ad-hoc signature.
+# NuGet does not preserve symlinks, so libgdal ships as one real file, libgdal.<major>.dylib,
+# with its public @rpath install ID: external GDAL plugins can still load it.
+stage-native:
+	python3 ../shared/scripts/libferry.py --rid $(RID) --output $(PACKAGE_BUILD_ROOT) \
+		--search-root $(GDAL_BUILD)/lib --search-root $(PROJ_BUILD)/lib --search-root $(HDF_BUILD)/lib \
+		--search-root $(VCPKG_INSTALLED_DYNAMIC)/lib \
+		$(GDAL_BUILD)/lib/libgdal.??.dylib $(BINDINGS_SOURCE)/*.dylib $(GDAL_BUILD)/bin/*
 
-	dylibbundler -b  \
-		$(addprefix  -x , $(addprefix $(OUTPUT)/,$(notdir $(WRAP_TARGETS)))) \
-		-s $(PROJ_BUILD)/lib \
-		-s ${VCPKG_INSTALLED_DYNAMIC}/lib \
-		-s $(BUILD_BASE_LIB) \
-		-s $(HDF_BUILD)/lib \
-		-of \
-		-cd -d $(OUTPUT)/ -p "@loader_path/"
-	@echo "Removing duplicate RPATH entries..."
-	@for lib in $(OUTPUT)/*.dylib; do \
-		if [ -f "$$lib" ]; then \
-			rpaths=$$(otool -l "$$lib" | grep -A 2 "cmd LC_RPATH" | grep "path " | awk '{print $$2}' | sort | uniq -d); \
-			for rpath in $$rpaths; do \
-				echo "Removing duplicate RPATH $$rpath from $$(basename $$lib)"; \
-				install_name_tool -delete_rpath "$$rpath" "$$lib" 2>/dev/null || true; \
-			done; \
-			codesign --remove-signature "$$lib" 2>/dev/null || true; \
-			codesign --force --sign "$(CODESIGN_IDENTITY)" "$$lib" || exit 1; \
-		fi; \
-	done
-
-copy-tools:
-	cp -rfL $(GDAL_BUILD)/bin/* $(TOOLS_OUTPUT)/
-
-# Renames every bundled dylib except libgdal and the *_wrap libs to <name>-maxrev
-# (issue #9) and rewrites install ids and load commands of all packaged dylibs and
-# tools to match. Tools link build-time names such as @rpath/libproj.25.dylib that
-# are only symlinks in the build tree; they are resolved through the build lib
-# folders to the shipped file. Every patched binary is ad-hoc re-signed.
 # verify fails the build if anything still loads an original name or a library
 # we don't ship, smoke loads the result and runs gdalinfo and gdalsrsinfo.
-unique-native-names:
-	bash ./unique-native-names.sh rename $(OUTPUT) $(TOOLS_OUTPUT) \
-		$(BUILD_BASE_LIB) $(PROJ_BUILD)/lib $(HDF_BUILD)/lib $(VCPKG_INSTALLED_DYNAMIC)/lib
+verify-native:
 	bash ./unique-native-names.sh verify $(OUTPUT) $(TOOLS_OUTPUT)
 	EXPECTED_PROJ_VERSION=$(PROJ_VERSION) bash ./unique-native-names.sh smoke $(OUTPUT) $(TOOLS_OUTPUT) $(LIBSHARED)
 
 copy-projdb:
 	-mkdir -p $(LIBSHARED)
 	cp -rf $(PROJ_BUILD)/share/proj/proj.db $(LIBSHARED)
-
-
-.EXPORT_ALL_VARIABLES:
-PKG_CONFIG_PATH=$$PKG_CONFIG_PATH:$(VCPKG_INSTALLED_DYNAMIC)/lib/pkgconfig
-LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:${VCPKG_INSTALLED_DYNAMIC}/lib
-DYLD_LIBRARY_PATH=$$DYLD_LIBRARY_PATH:${VCPKG_INSTALLED_DYNAMIC}/lib

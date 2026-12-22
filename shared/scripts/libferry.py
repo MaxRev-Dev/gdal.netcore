@@ -23,6 +23,8 @@ VERSION = '0.1.0'
 SHA256 = {
     'linux-x64': 'a9e6223845621793ba5b0896622889566c5f125ee08ec86694e6231a6eba2684',
     'linux-arm64': '6cfc05f577102e450606c5e4237381cc9965b4976a47f7c3b41128ca7d31e488',
+    'osx-x64': 'e99469dd5a5e805ff13102f54078cc28ca97ecea1cd02d10260d6ac903dc94c2',
+    'osx-arm64': '576aca21c1eed24cee7927eb7101a136eb9860398270217732070dabfc2c9c93',
 }
 
 
@@ -71,6 +73,7 @@ def config_text(args, bundle):
         '[layout]',
         f'library_dir = "runtimes/{args.rid}/native"',
         f'executable_dir = "{tools}"',
+        'macho_identity_style = "rpath"',  # plugins load @rpath/libgdal.<N>.dylib; no effect on Linux
         '[rename]',
         'mode = "suffix"',
         'suffix = "-maxrev"',
@@ -87,13 +90,17 @@ def config_text(args, bundle):
     return '\n'.join(lines) + '\n'
 
 
-def remove_rpath(tool):
+def remove_rpath(tool, rid):
     """Remove the search path that libferry gives a tool, ../../runtimes/<rid>/native.
 
     Apps get the tools in their output root, so that path leaves the app folder and could
     load a planted library. MaxRev.Gdal.CLI.PathInitializer sets the library path instead.
     """
-    run('patchelf', '--remove-rpath', tool)
+    if rid.startswith('linux-'):
+        run('patchelf', '--remove-rpath', tool)
+    elif rid.startswith('osx-'):
+        run('install_name_tool', '-delete_rpath', f'@loader_path/../../runtimes/{rid}/native', tool)
+        run('codesign', '--force', '--sign', '-', tool)
 
 
 def main():
@@ -118,7 +125,7 @@ def main():
         run(libferry, 'check', '--config', config)
         for tool in (bundle / 'tools' / args.rid).iterdir():
             if not is_script(tool):
-                remove_rpath(tool)
+                remove_rpath(tool, args.rid)
         shutil.copytree(bundle, args.output, dirs_exist_ok=True)
 
 
