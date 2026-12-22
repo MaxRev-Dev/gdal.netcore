@@ -3,7 +3,8 @@
 
 libferry finds every library that the seeds need, copies them, renames the bundled
 ones to <name>-maxrev (the header of unique-native-names.sh says why) and checks the
-result. Run by the collect-deps-makefile of each platform; standard library only.
+result. Run by collect-deps-makefile on Linux and macOS and by partials.psm1 on Windows;
+standard library only.
 """
 import argparse
 import hashlib
@@ -25,6 +26,7 @@ SHA256 = {
     'linux-arm64': '6cfc05f577102e450606c5e4237381cc9965b4976a47f7c3b41128ca7d31e488',
     'osx-x64': 'e99469dd5a5e805ff13102f54078cc28ca97ecea1cd02d10260d6ac903dc94c2',
     'osx-arm64': '576aca21c1eed24cee7927eb7101a136eb9860398270217732070dabfc2c9c93',
+    'win-x64': '4b02a446eae5877836bf09db6d27d2684cda75931bd97cb78a68d4d0742d5c6c',
 }
 
 
@@ -64,16 +66,18 @@ def is_script(path):
 
 def config_text(args, bundle):
     """libferry's TOML settings. JSON strings and string lists are valid TOML."""
-    tools = f'tools/{args.rid}'
+    native, tools = f'runtimes/{args.rid}/native', f'tools/{args.rid}'
+    layout = [f'library_dir = "{native}"', f'executable_dir = "{tools}"']
+    if args.rid == 'win-x64':  # libferry wants one folder here; main() moves the tools afterwards
+        layout = [f'{kind}_dir = "{native}"' for kind in ('library', 'executable', 'plugin')]
     lines = [
         'schema_version = 1',
         f'target = "{args.rid}"',
         f'output = {json.dumps(str(bundle))}',
         f'search_roots = {json.dumps([str(root.resolve()) for root in args.search_root])}',
         '[layout]',
-        f'library_dir = "runtimes/{args.rid}/native"',
-        f'executable_dir = "{tools}"',
-        'macho_identity_style = "rpath"',  # plugins load @rpath/libgdal.<N>.dylib; no effect on Linux
+        *layout,
+        'macho_identity_style = "rpath"',  # plugins load @rpath/libgdal.<N>.dylib; macOS only
         '[rename]',
         'mode = "suffix"',
         'suffix = "-maxrev"',
@@ -123,7 +127,12 @@ def main():
         run(libferry, 'plan', '--config', config, '--plan-file', plan)
         run(libferry, 'apply', '--plan-file', plan)
         run(libferry, 'check', '--config', config)
-        for tool in (bundle / 'tools' / args.rid).iterdir():
+        tools = bundle / 'tools' / args.rid
+        if args.rid == 'win-x64':
+            tools.mkdir(parents=True)
+            for tool in (bundle / 'runtimes' / args.rid / 'native').glob('*.exe'):
+                tool.rename(tools / tool.name)
+        for tool in tools.iterdir():
             if not is_script(tool):
                 remove_rpath(tool, args.rid)
         shutil.copytree(bundle, args.output, dirs_exist_ok=True)

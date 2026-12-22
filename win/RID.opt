@@ -13,10 +13,7 @@ VCPKG_RID = $(BUILD_ARCH)-windows
 RID = $(BASE_RID)-$(BUILD_ARCH)
 SWIG = swig
 
-COPY = copy 
-COPY_I = xcopy /s /y /r /d /f /i
 COPY_TOP_DIR=xcopy /i /y
 
-DEL_FILE = del
 DEL_DIR = del /q /s
 CRT_VERSION = 143

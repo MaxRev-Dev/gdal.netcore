@@ -141,8 +141,7 @@ namespace GdalCore_XUnit
             _outputHelper.WriteLine($"Concurrent ConfigureAll completed across {threadCount} threads; {driverCount} drivers registered");
         }
 
-        // DLLs the Windows runtime ships under their original names (mirrors
-        // $BundledDllKeepPatterns in win/partials.psm1): gdal.dll and the SWIG
+        // DLLs the Windows runtime ships under their original names: gdal.dll and the SWIG
         // *_wrap.dll are loaded by name from managed code, the VC++ runtime and the
         // ODBC driver are Microsoft-signed redistributables, OpenCL.dll is the OS ICD loader.
         private static readonly Regex KeptWindowsDllName = new Regex(

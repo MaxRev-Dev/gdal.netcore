@@ -21,12 +21,12 @@ The packaged MSVC runtime comes from the active toolset's `VCToolsRedistDir`
 when that directory exists. Otherwise, the scripts use `vswhere.exe` to find
 the latest installation, then the latest numeric version directory under
 `VC\Redist\MSVC`, in `x64\Microsoft.VC14*.CRT`.
-`vc-runtime.ps1` keeps the ten runtime DLL names shipped in package 3.13.3.611,
-logs their source paths and file versions, and fails if any is missing.
-Dependency collection always uses these copies, and packaging verifies their
-hashes before rewriting third-party imports.
+`vc-runtime.ps1` lists the runtime DLLs to ship, logs their source folder and
+fails if any is missing. All of them ship, also those that nothing imports.
 
-2. [.NET Core SDK](https://dotnet.microsoft.com/en-us/download/dotnet/7.0) and [Nuget.exe](https://docs.microsoft.com/en-us/nuget/install-nuget-client-tools) - for building and publishing packages respectively.
+2. Python 3 as `python` on `PATH`, for `shared/scripts/libferry.py`.
+
+3. [.NET Core SDK](https://dotnet.microsoft.com/en-us/download/dotnet/7.0) and [Nuget.exe](https://docs.microsoft.com/en-us/nuget/install-nuget-client-tools) - for building and publishing packages respectively.
 
 The Windows build uses the same shared VCPKG manifest authority as Unix and macOS:
 
@@ -38,11 +38,10 @@ On Windows only, `vcpkg-ports/` holds overlay ports that win over the shared man
 `overrides` (currently a patched `curl`, see `vcpkg-ports/curl/portfile.cmake`).
 
 The Windows LIBKML driver uses the static vcpkg libkml port.
-Its minizip DLL is collected alongside the existing vcpkg Expat and zlib DLLs;
-uriparser is collected only if retained as a PE import by the static link. GDAL
-keeps its internal zlib and minizip implementations with renamed symbols. The
-configure cache guard checks all LIBKML paths, and packaging verifies the DLLs
-against the vcpkg installation before renaming imports.
+Its minizip DLL ships alongside the vcpkg Expat and zlib DLLs; uriparser ships
+only if the static link still imports it. GDAL keeps its internal zlib and minizip
+implementations with renamed symbols. The configure cache guard checks all LIBKML
+paths.
 
 Windows builds HDF4 from the shared source pin in `shared/GdalCore.opt`. Its
 shared libraries use vcpkg's JPEG, zlib and libaec (szip) runtimes. GDAL links
@@ -55,7 +54,8 @@ support. GDAL and SpatiaLite link that same build. The Windows build checks
 its version against `PROJ_VERSION` in `shared/GdalCore.opt`, which also pins
 Linux and macOS. The package includes the matching `proj.db`, and the SQLite
 driver gives SpatiaLite the database path selected by GDAL. Packaging checks
-both PE import tables and requires exactly one renamed PROJ DLL in the NuGet package.
+that the PROJ DLL imports TIFF, and the native bundle step requires exactly one
+renamed PROJ DLL in the NuGet package.
 
 ### Building: (in PowerShell)
 
@@ -84,19 +84,15 @@ If everything runs smoothly, you can use a local nuget feed to include packages 
 
 ### Troubleshooting dependencies:
 
-Before rewriting imports, packaging verifies the sources of files collected
-from build outputs, vcpkg, and the Visual Studio redistributables. Dependency
-collection can also use the System32 copies of the Microsoft ODBC driver and
-OpenCL loader. The driver regression check verifies that the baseline drivers
-are present.
+The driver regression check verifies that the baseline drivers are present.
 
 Use **dumpbin** or [**dependency walker**](https://www.dependencywalker.com/) to check gdal's dependencies. Please ensure the tests are passing before bringing them to prod.
 
-Every bundled third-party DLL is renamed to `<name>-maxrev.dll` (for example `libcrypto-3-x64-maxrev.dll`, `z-maxrev.dll`, `proj_9-maxrev.dll`), and the import tables of every packaged binary (DLLs and tools) are rewritten to match (`Rename-BundledDLLs` in `partials.psm1`, `PeImportRenamer.cs`). Windows binds imports by base name and reuses a same-named module that is already loaded, so without this a DLL from another application (already loaded, or found in System32/PATH) could be used instead of ours (see #253). Unique names also keep our DLLs from overwriting, or being overwritten by, same-named DLLs of other NuGet packages in the shared `runtimes/win-x64/native` output folder.
+`Copy-NativeFiles` in `partials.psm1` stages the native files with [libferry](https://github.com/MaxRev-Dev/libferry), run by `shared/scripts/libferry.py`: it finds every DLL that `gdal.dll`, the wrappers and the CLI tools need, copies them and renames them. The script downloads a pinned release and refuses a wrong SHA-256; the version and hashes are at its top. DLLs are taken only from the GDAL, HDF4 and vcpkg builds and the Visual Studio redistributables, plus `msodbcsql17.dll` from System32. A DLL that is in none of them fails the build. libferry is a build tool and is not shipped.
 
-These keep their original names (`$BundledDllKeepPatterns`): `gdal.dll` and the SWIG `*_wrap.dll` (loaded by name from managed code and by consumers), the VC++ runtime and `msodbcsql17.dll` (Microsoft-signed redistributables), `OpenCL.dll` (OS ICD loader), and any other Authenticode-signed DLL. DLLs in subdirectories, such as GDAL plugins loaded by path, keep their names too but get their imports rewritten. Code that loads a bundled DLL by its old name (for example `NativeLibrary.Load("sqlite3.dll")`) no longer binds to our copy.
+Every bundled third-party DLL is renamed to `<name>-maxrev.dll` (for example `libcrypto-3-x64-maxrev.dll`, `z-maxrev.dll`, `proj_9-maxrev.dll`), and the import tables of every packaged binary (DLLs and tools) are rewritten to match. Windows binds imports by base name and reuses a same-named module that is already loaded, so without this a DLL from another application (already loaded, or found in System32/PATH) could be used instead of ours (see #253). Unique names also keep our DLLs from overwriting, or being overwritten by, same-named DLLs of other NuGet packages in the shared `runtimes/win-x64/native` output folder.
 
-New names that do not fit in place go into a small read-only section appended to the DLL. If the PE header has no room for another section header, they go into the zero padding at the end of existing read-only data sections instead; the build fails only if neither fits. `Confirm-PackagedDllImports` then fails the build if a bundled DLL still ships under its original name, or any packaged binary imports an original name or a DLL that is neither packaged nor a system DLL.
+These keep their original names: `gdal.dll` and the SWIG `*_wrap.dll` (loaded by name from managed code and by consumers), the VC++ runtime and `msodbcsql17.dll` (Microsoft-signed redistributables), and any other Authenticode-signed DLL. Code that loads a bundled DLL by its old name (for example `NativeLibrary.Load("sqlite3.dll")`) no longer binds to our copy.
 
 Have fun)
 
