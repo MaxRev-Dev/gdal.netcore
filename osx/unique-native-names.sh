@@ -369,8 +369,8 @@ print("loaded GDAL %s: %d drivers, %d dylibs from %s" % (
 EOF
     ) || exit 1
 
-    # Tools carry @rpath references and no LC_RPATH (the CLI package's MSBuild targets
-    # add one in the consumer's output), so point dyld at the native folder here.
+    # Tools carry @rpath references and no LC_RPATH, so point dyld at the native folder
+    # here, as the CLI package's PathInitializer does in the consumer's process.
     (
         export DYLD_LIBRARY_PATH="$native"
         [ -z "$projdata" ] || export PROJ_DATA="$projdata"
