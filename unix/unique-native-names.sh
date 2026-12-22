@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Gives every bundled third-party shared library a unique "-maxrev" name (issue #9).
+# Checks the native files that shared/scripts/libferry.py staged: every bundled
+# third-party shared library must have a unique "-maxrev" name (issue #9).
 #
 # The runtime package ships its libraries flat in runtimes/<rid>/native, and .NET copies
 # that folder flat into the app output. A same-named .so from another NuGet package
@@ -21,10 +22,6 @@
 #   libgomp.so.N        GCC OpenMP runtime; one shared runtime per process is preferred
 #
 # Usage:
-#   unique-native-names.sh rename <native-dir> [<tools-dir>]
-#       Renames in place and rewrites SONAME / DT_NEEDED / verneed of every ELF in both
-#       folders. Also sets the libraries' RUNPATH to $ORIGIN:$ORIGIN/runtimes/<rid>/native.
-#       Idempotent.
 #   unique-native-names.sh verify <dir-or-nupkg>...
 #       Fails if a packaged library still uses its original name, or any packaged ELF
 #       needs a library that is neither packaged nor a glibc/toolchain system library.
@@ -40,8 +37,7 @@ SUFFIX="-maxrev"
 KEEP_REGEX='^lib(gdal\.so\.[0-9]+|.+_wrap\.so|gomp\.so\.[0-9]+)$'
 WRAPS="libgdal_wrap.so libogr_wrap.so libosr_wrap.so libgdalconst_wrap.so"
 # glibc and the GCC runtime. libferry's system library policy keeps them out of the
-# package (LIBS_TO_REMOVE in collect-deps-makefile does on the old path), so they are
-# the only libraries a packaged ELF may need from the system.
+# package, so they are the only libraries a packaged ELF may need from the system.
 SYSTEM_LIBS="libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libresolv.so.2
 libutil.so.1 libcrypt.so.1 libstdc++.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2
 ld-linux-aarch64.so.1 linux-vdso.so.1"
@@ -55,12 +51,6 @@ is_lib_name() { [[ "$1" =~ \.so(\.[0-9]+)*$ ]]; }
 is_kept() { [[ "$1" =~ $KEEP_REGEX ]]; }
 in_list() { case " $(printf '%s' "$2" | tr '\n' ' ') " in *" $1 "*) return 0 ;; esac; return 1; }
 
-# libproj.so.25 -> libproj-maxrev.so.25
-unique_name() {
-    [[ "$1" =~ ^(.+)(\.so(\.[0-9]+)*)$ ]] || die "not a shared library name: $1"
-    echo "${BASH_REMATCH[1]}$SUFFIX${BASH_REMATCH[2]}"
-}
-
 find_readelf() {
     if command -v readelf >/dev/null 2>&1; then echo readelf
     elif command -v llvm-readelf >/dev/null 2>&1; then echo llvm-readelf
@@ -68,87 +58,11 @@ find_readelf() {
     fi
 }
 
-# Top-level ELF files of a folder (regular files only).
-elf_files() {
-    local f
-    for f in "$1"/*; do
-        [ -f "$f" ] && [ ! -L "$f" ] && is_elf "$f" && echo "$f"
-    done
-    return 0
-}
-
 dyn_values() { # <file> <tag text>, e.g. "Shared library" or "Library soname"
     "$READELF" -dW "$1" | sed -n "s/.*$2: \[\(.*\)\]/\1/p"
 }
 verneed_files() {
     "$READELF" -VW "$1" | sed -n 's/.*File: \([^ ]*\).*/\1/p' | sort -u
-}
-
-cmd_rename() {
-    [ "$#" -ge 1 ] && [ "$#" -le 2 ] || die "usage: rename <native-dir> [<tools-dir>]"
-    local native=$1 tools=${2:-}
-    [ -d "$native" ] || die "no such directory: $native"
-    [ -z "$tools" ] || [ -d "$tools" ] || die "no such directory: $tools"
-    command -v patchelf >/dev/null 2>&1 || die "patchelf not found"
-
-    # RUNPATH needs the RID: take it from <root>/runtimes/<rid>/native, else from $RID
-    local rid
-    native=$(cd "$native" && pwd -P)
-    if [ "$(basename "$native")" = native ] && [ "$(basename "$(dirname "$(dirname "$native")")")" = runtimes ]; then
-        rid=$(basename "$(dirname "$native")")
-    else
-        rid=${RID:-}
-    fi
-    [ -n "$rid" ] || die "cannot tell the RID of $native; set RID"
-    local runpath="\$ORIGIN:\$ORIGIN/runtimes/$rid/native"
-
-    # NuGet dereferences symlinks into full copies, and a symlink would keep an
-    # original name alive next to the renamed file.
-    local links
-    links=$(find "$native" -maxdepth 1 -type l)
-    [ -z "$links" ] || die "symlinks in $native are not supported:"$'\n'"$links"
-    ls "$native"/libgdal.so.[0-9]* >/dev/null 2>&1 || die "libgdal.so.N not found in $native"
-
-    local f name renames="" already=0
-    for f in $(elf_files "$native"); do
-        name=$(basename "$f")
-        is_lib_name "$name" || continue
-        if [[ "$name" == *"$SUFFIX"* ]]; then already=$((already + 1)); continue; fi
-        is_kept "$name" && continue
-        [ ! -e "$native/$(unique_name "$name")" ] || die "both $name and $(unique_name "$name") exist in $native"
-        renames="$renames $name"
-    done
-    [ -n "$renames" ] || [ "$already" -gt 0 ] || die "nothing to rename in $native"
-
-    # patchelf 0.14 (Debian 12) mis-applies --set-soname or --set-rpath combined with
-    # --replace-needed in one call (the SONAME ends up as one of the new NEEDED names),
-    # so each kind of edit gets its own call. Several --replace-needed in one call are fine.
-    local count=0 needed replace
-    for f in $(elf_files "$native") ${tools:+$(elf_files "$tools")}; do
-        name=$(basename "$f")
-        replace=()
-        for needed in $(patchelf --print-needed "$f"); do
-            if in_list "$needed" "$renames"; then
-                replace+=(--replace-needed "$needed" "$(unique_name "$needed")")
-            fi
-        done
-        if [ "$(dirname "$f")" = "$native" ] && is_lib_name "$name"; then
-            patchelf --set-rpath "$runpath" "$f" || { echo "patchelf --set-rpath failed on $f" >&2; exit 1; }
-            if in_list "$name" "$renames"; then
-                patchelf --set-soname "$(unique_name "$name")" "$f" || { echo "patchelf --set-soname failed on $f" >&2; exit 1; }
-            fi
-        fi
-        if [ "${#replace[@]}" -gt 0 ]; then
-            patchelf "${replace[@]}" "$f" || { echo "patchelf --replace-needed failed on $f" >&2; exit 1; }
-            count=$((count + 1))
-        fi
-    done
-
-    for name in $renames; do
-        mv "$native/$name" "$native/$(unique_name "$name")"
-    done
-    echo "renamed $(echo "$renames" | wc -w | tr -d ' ') libraries to *$SUFFIX*, rewrote DT_NEEDED in $count ELF files"
-    echo "kept:$(for f in $(elf_files "$native"); do n=$(basename "$f"); is_kept "$n" && printf ' %s' "$n"; done)"
 }
 
 cmd_verify() {
@@ -306,11 +220,10 @@ EOF
     ) || { echo "smoke run of packaged tools FAILED"; exit 1; }
 }
 
-[ "$#" -gt 0 ] || die "usage: $(basename "$0") rename|verify|smoke ..."
+[ "$#" -gt 0 ] || die "usage: $(basename "$0") verify|smoke ..."
 READELF=$(find_readelf)
 command=$1; shift
 case "$command" in
-    rename) cmd_rename "$@" ;;
     verify) cmd_verify "$@" ;;
     smoke) cmd_smoke "$@" ;;
     *) die "unknown command: $command" ;;

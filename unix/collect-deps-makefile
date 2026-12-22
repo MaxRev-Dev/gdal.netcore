@@ -1,14 +1,6 @@
 include RID.opt
 include ../shared/GdalCore.opt
 
-BUILD_BASE_LIB=$(GDAL_BUILD)/lib
-
-# output helper
-define \n
-
-
-endef
-
 all: build
 
 OUTPUT = $(PACKAGE_BUILD_ROOT)/runtimes/$(RID)/native
@@ -17,44 +9,30 @@ BUILD_BASE = $(BASE)/bindings
 # Use persistent location for bindings (copied from gdal-cmake-temp during build)
 BINDINGS_SOURCE=$(GDAL_BUILD)/swig/csharp
 
-LIBS_TO_REMOVE=libc.so.* libm.so.* libstdc++.so.* libpthread.so.* linux-vdso.so.* libgcc_s.so.* librt.so.* libdl.so.* ld-linux-x86-64.so.* libresolv.so.* libcrypt.so.*
-
 build: linkall
 	@echo "Bindings and drivers are ready to packaging!"
 	$(MAKE) -f gdal-makefile formats-output
 
-# 1: libferry stages the native files (libferry.sh). 0: go back to the ldd copy and
-# unique-native-names.sh rename, here or with `make -f collect-deps-makefile USE_LIBFERRY=0`.
-USE_LIBFERRY=1
-COMPARE_ROOT=$(BUILD_ROOT)/old-path-package
-
-ifeq ($(USE_LIBFERRY),0)
-STAGE_NATIVE=copy-deps copy-tools rename-native
-else
-STAGE_NATIVE=libferry-native
-COMPARE_NATIVE=compare-old-path
-endif
-
-linkall: initdirs $(STAGE_NATIVE) copy-projdb collect-bindings verify-native $(COMPARE_NATIVE)
+linkall: initdirs stage-native copy-projdb collect-bindings verify-native
 	@echo "Libraries patched successfully"
 
-libferry-native:
-	bash ./libferry.sh $(PACKAGE_BUILD_ROOT)
+# The only libraries that may come from the build image. Everything else must come from
+# the build trees, so a library missing there fails the build instead of coming from Debian.
+IMAGE_LIBS=libgomp.so.1 libmariadb.so.3
+IMAGE_LIBS_DIR=$(BUILD_ROOT)/image-libs
 
-# Temporary: rebuilds the native files the old way in a folder that is never packaged
-# and fails on any unexpected difference.
-compare-old-path:
-	$(MAKE) -f collect-deps-makefile PACKAGE_BUILD_ROOT=$(COMPARE_ROOT) initdirs copy-deps copy-tools rename-native
-	bash ./compare-native.sh $(COMPARE_ROOT) $(PACKAGE_BUILD_ROOT) $(RID)
-	rm -rf $(COMPARE_ROOT)
-
-# Both ways rename every bundled library except libgdal, the *_wrap libs and libgomp to
-# <name>-maxrev (issue #9), set the SONAME to match and rewrite DT_NEEDED and
-# version requirements of all packaged libraries and tools; they also set the
-# libraries' RUNPATH to $ORIGIN. This includes OpenSSL: libssl-maxrev.so.3 cannot
-# shadow the system libssl.so.3 that .NET loads for HTTPS (#224).
-rename-native:
-	bash ./unique-native-names.sh rename $(OUTPUT) $(TOOLS_OUTPUT)
+# libferry copies libgdal, the wrappers, the tools and every library they need, and
+# renames the bundled ones to <name>-maxrev (issue #9). This includes OpenSSL:
+# libssl-maxrev.so.3 cannot shadow the system libssl.so.3 that .NET loads for HTTPS (#224).
+# Do not export LD_LIBRARY_PATH here: python3 must not load the vcpkg libraries.
+stage-native:
+	rm -rf $(IMAGE_LIBS_DIR) && mkdir -p $(IMAGE_LIBS_DIR)
+	for lib in $(IMAGE_LIBS); do cp -L "$$(gcc -print-file-name=$$lib)" $(IMAGE_LIBS_DIR)/ || exit 1; done
+	python3 ../shared/scripts/libferry.py --rid $(RID) --output $(PACKAGE_BUILD_ROOT) \
+		--search-root $(GDAL_BUILD)/lib --search-root $(PROJ_BUILD)/lib --search-root $(HDF_BUILD)/lib \
+		--search-root $(VCPKG_INSTALLED_DYNAMIC)/lib --search-root $(IMAGE_LIBS_DIR) \
+		--keep 'libgomp.so.*' --glibc-floor $(GLIBC_FLOOR) \
+		$(GDAL_BUILD)/lib/libgdal.so.?? $(GDAL_BUILD)/swig/csharp/*.so $(GDAL_BUILD)/bin/*
 
 # verify fails the build if anything still needs an original name or a library
 # we don't ship, smoke loads the result and runs gdalinfo and gdalsrsinfo.
@@ -84,31 +62,6 @@ collect-bindings:
 	mkdir -p $(BUILD_BASE)/osr/ && cp -fRL $(BINDINGS_SOURCE)/osr/*.cs $(BUILD_BASE)/osr/
 	mkdir -p $(BUILD_BASE)/ogr/ && cp -fRL $(BINDINGS_SOURCE)/ogr/*.cs $(BUILD_BASE)/ogr/
 
-copy-deps:
-#	copy gdal library
-	cp -rfL $(GDAL_BUILD)/lib/libgdal.so.?? $(OUTPUT)/
-#	copy dynamic wrappers (from persistent location)
-	cp -rfL $(GDAL_BUILD)/swig/csharp/*.so $(OUTPUT)/
-#   including all deps installed in this repo
-#   and some external dependencies
-#   1. copy gdal.so.XX
-#	2. get deps inlcuding PROJ and LD_LIBRARY_PATH
-#   3. copy to output
-	ls $(OUTPUT)/ | grep -P 'libgdal.so.(?:\d+)' | \
-			LD_LIBRARY_PATH=$(PROJ_BUILD)/lib:$(LD_LIBRARY_PATH):$(HDF_BUILD)/lib xargs -I {} \
-			ldd $(OUTPUT)/{} | grep -E "proj|/lib/|$(ROOT_DIR)/build-unix" | awk '{print $$3}' | xargs -I {} cp -vv {} $(OUTPUT)/
-#   4. remove system libs
-#   https://github.com/dotnet/core/blob/main/Documentation/self-contained-linux-apps.md
-	@$(foreach lib, $(LIBS_TO_REMOVE),  @if [ -a  $(OUTPUT)/$(lib) ]; then echo "Removing sys lib from output -> $(lib)" & rm  $(OUTPUT)/$(lib); fi;${\n})
-
-copy-tools:
-	cp -rfL $(GDAL_BUILD)/bin/* $(TOOLS_OUTPUT)/
-
 copy-projdb:
 	-mkdir -p $(LIBSHARED)
 	cp -rf $(PROJ_BUILD)/share/proj/proj.db $(LIBSHARED)
-
-
-.EXPORT_ALL_VARIABLES:
-PKG_CONFIG_PATH=$(VCPKG_INSTALLED)/lib/pkgconfig:$(VCPKG_INSTALLED_DYNAMIC)/lib/pkgconfig
-LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:${VCPKG_INSTALLED_DYNAMIC}/lib
