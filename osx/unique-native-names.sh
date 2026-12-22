@@ -117,6 +117,11 @@ cmd_verify() {
         esac
     done < "$work_dir/libs"
 
+    # Apps get the tools in their output root, so a search path could leave the app folder.
+    while IFS= read -r f; do
+        [[ "$(otool -l "$f")" != *LC_RPATH* ]] || fail "$(basename "$f") has an rpath"
+    done < "$work_dir/bins"
+
     local dep
     while IFS= read -r f; do
         name=$(basename "$f")

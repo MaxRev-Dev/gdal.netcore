@@ -26,7 +26,9 @@ fails if any is missing. All of them ship, also those that nothing imports.
 
 2. Python 3 as `python` on `PATH`, for `shared/scripts/libferry.py`.
 
-3. [.NET Core SDK](https://dotnet.microsoft.com/en-us/download/dotnet/7.0) and [Nuget.exe](https://docs.microsoft.com/en-us/nuget/install-nuget-client-tools) - for building and publishing packages respectively.
+3. [Microsoft ODBC Driver 17 for SQL Server](https://learn.microsoft.com/en-us/sql/connect/odbc/download-odbc-driver-for-sql-server). The package includes its `msodbcsql17.dll`, copied from System32.
+
+4. [.NET Core SDK](https://dotnet.microsoft.com/en-us/download/dotnet/7.0) and [Nuget.exe](https://docs.microsoft.com/en-us/nuget/install-nuget-client-tools) - for building and publishing packages respectively.
 
 The Windows build uses the same shared VCPKG manifest authority as Unix and macOS:
 

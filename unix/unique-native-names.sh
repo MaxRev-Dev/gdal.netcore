@@ -134,6 +134,12 @@ cmd_verify() {
         [[ ":$runpath:" == *':$ORIGIN:'* ]] || fail "$name RUNPATH '$runpath' lacks \$ORIGIN"
     done < "$work_dir/libs"
 
+    # Apps get the tools in their output root, so a search path could leave the app folder.
+    while IFS= read -r f; do
+        runpath=$(dyn_values "$f" "Library r[un]*path")
+        [ -z "$runpath" ] || fail "$(basename "$f") has the search path $runpath"
+    done < "$work_dir/bins"
+
     local dep
     while IFS= read -r f; do
         name=$(basename "$f")
