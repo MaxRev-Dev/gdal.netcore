@@ -29,6 +29,10 @@
     {
       "name": "sqlite3",
       "version": "3.55.0"
+    },
+    {
+      "name": "cairo",
+      "version": "1.18.6"
     }
   ],
   "features": {
