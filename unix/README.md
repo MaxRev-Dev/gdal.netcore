@@ -84,7 +84,7 @@ On CI, cache-warm runs reuse both the VCPKG binary cache and the Docker Buildx l
 Run tests. If everything loads correctly - you're good.
 
 Or after collecting libraries, run **readelf**.
-Don't forget to set **LD_LIBRARY_PATH**. See **copy-deps** target in **collect-deps** for details. Assumming the repo path is `/root/gdal.netcore`.
+Don't forget to set **LD_LIBRARY_PATH** to the `lib` folders of the GDAL, PROJ, HDF and vcpkg builds; the **stage-native** target in **collect-deps-makefile** lists them. Assuming the repo path is `/root/gdal.netcore`.
 ```bash
 readelf -d "/root/gdal.netcore/build-unix/gdal-build/lib/libgdal.so" | grep NEEDED
 ```
@@ -95,7 +95,9 @@ ldd "/root/gdal.netcore/build-unix/gdal-build/lib/libgdal.so"
 ```
 
 ### 7. **Bundled library names**
-Every bundled third-party library is renamed to `<name>-maxrev` with the suffix in the stem, so the soname keeps its usual shape (for example `libproj-maxrev.so.25`, `libssl-maxrev.so.3`, `libsqlite3-maxrev.so`). Its SONAME is changed to match, and the DT_NEEDED entries and symbol version requirements of every packaged library and CLI tool are rewritten (`unique-native-names.sh rename`, run by the `unique-native-names` target in `collect-deps-makefile`). The dynamic linker reuses any already loaded library whose SONAME equals a DT_NEEDED entry, regardless of RUNPATH, so without this a `libz.so.1` or `libproj.so.25` loaded first by other code would be used instead of ours, and the other way round. Unique names also keep our libraries from overwriting, or being overwritten by, same-named libraries of other NuGet packages in the shared `runtimes/linux-x64/native` output folder (#9). The OpenSSL rename for #224 is part of this: `libssl-maxrev.so.3` cannot shadow the system `libssl.so.3` that .NET uses for HTTPS.
+`collect-deps-makefile` stages the native files with [libferry](https://github.com/MaxRev-Dev/libferry), run by `shared/scripts/libferry.py`: it finds every library that `libgdal`, the wrappers and the CLI tools need, copies them and renames them. The script downloads a pinned release and refuses a wrong SHA-256; the version and hashes are at its top. A library that is missing from the build trees fails the build. libferry is a build tool and is not shipped.
+
+Every bundled third-party library is renamed to `<name>-maxrev` with the suffix in the stem, so the soname keeps its usual shape (for example `libproj-maxrev.so.25`, `libssl-maxrev.so.3`, `libsqlite3-maxrev.so`). Its SONAME is changed to match, and the DT_NEEDED entries and symbol version requirements of every packaged library and CLI tool are rewritten. The dynamic linker reuses any already loaded library whose SONAME equals a DT_NEEDED entry, regardless of RUNPATH, so without this a `libz.so.1` or `libproj.so.25` loaded first by other code would be used instead of ours, and the other way round. Unique names also keep our libraries from overwriting, or being overwritten by, same-named libraries of other NuGet packages in the shared `runtimes/linux-x64/native` output folder (#9). The OpenSSL rename for #224 is part of this: `libssl-maxrev.so.3` cannot shadow the system `libssl.so.3` that .NET uses for HTTPS.
 
 These keep their original names: `libgdal.so.<N>` (linked by the wraps, the tools and third-party GDAL plugins), the SWIG `lib*_wrap.so` (loaded by name from managed code) and `libgomp.so.1` (the GCC OpenMP runtime, best shared with the rest of the process). Code that loads a bundled library by its old name (for example `NativeLibrary.Load("libproj.so.25")`) no longer gets our copy, and external plugins that link a standard soname, such as ODBC drivers needing `libodbcinst.so.2`, load the system library next to ours.
 

@@ -8,21 +8,10 @@
 OUTPUT=$(abspath $(PACKAGE_BUILD_ROOT)/runtimes/win-x64/native)
 OUTPUT=$(abspath $(OUTPUT))
 TOOLS_OUTPUT=$(abspath $(PACKAGE_BUILD_ROOT)/tools/$(RID))
-BUILD_ROOT=$(abspath $(BUILD_ROOT))
 BINDINGS_ROOT=$(abspath $(GDAL_CMAKE_TMP)/swig/csharp)
 BINDINGS_OUT=$(abspath $(BASE)/bindings)
-HDF_BIN=$(abspath $(HDF_BUILD)/bin)
 
-all: clean_output collect
-
-get-output:
-	@echo $(OUTPUT)
-
-get-tools-output:
-	@echo $(TOOLS_OUTPUT)
-
-get-projdb-output:
-	@echo $(abspath $(LIBSHARED)/proj.db)
+all: clean_output collect_bindings copyprojdb
 
 clean_output:
 	-$(DEL_DIR) "$(OUTPUT)\"
@@ -39,20 +28,3 @@ collect_bindings:
 	$(COPY_TOP_DIR) "$(BINDINGS_ROOT)\gdal\*.cs" "$(BINDINGS_OUT)\gdal\"
 	$(COPY_TOP_DIR) "$(BINDINGS_ROOT)\osr\*.cs" "$(BINDINGS_OUT)\osr\"
 	$(COPY_TOP_DIR) "$(BINDINGS_ROOT)\ogr\*.cs" "$(BINDINGS_OUT)\ogr\"
-
-collect: collect_bindings copyprojdb copytools
-	@if not exist "$(OUTPUT)" mkdir "$(OUTPUT)"
-	@if not exist "$(TOOLS_OUTPUT)" mkdir "$(TOOLS_OUTPUT)"
-	$(DEL_FILE) "$(OUTPUT)\gdal*.dll"
-	$(COPY) "$(abspath $(BUILD_ROOT)\gdal-build\share\csharp)\*_wrap.dll" "$(OUTPUT)\"
-	
-	$(COPY) "$(HDF_BIN)\hdf.dll" "$(OUTPUT)\"
-	$(COPY) "$(HDF_BIN)\mfhdf.dll" "$(OUTPUT)\"
-	for /d %i in ("$(BUILD_ROOT)\*-build") do if /I not "%~nxi"=="hdf-build" $(COPY) "%~i\bin\*.dll" "$(OUTPUT)\"
-# Copy last so cached build outputs cannot overwrite the current VS runtime.
-	pwsh -NoProfile -File "$(MAKEDIR)\vc-runtime.ps1" -DestinationDirectory "$(OUTPUT)"
-
-copytools:
-	@if exist "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.exe" $(COPY_I) "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.exe" "$(TOOLS_OUTPUT)\" 
-	@if exist "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.bat" $(COPY_I) "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.bat" "$(TOOLS_OUTPUT)\" 
-	@if exist "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.cmd" $(COPY_I) "$(abspath $(BUILD_ROOT)\gdal-build\bin)\*.cmd" "$(TOOLS_OUTPUT)\" 

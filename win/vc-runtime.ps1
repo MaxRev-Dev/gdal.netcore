@@ -1,5 +1,3 @@
-param([string] $DestinationDirectory)
-
 $ErrorActionPreference = 'Stop'
 
 # CRT names shipped by MaxRev.Gdal.WindowsRuntime.Minimal 3.13.3.611, plus
@@ -68,37 +66,4 @@ function Get-VcRuntimeDllSources {
         $sources[$name] = $source
     }
     return $sources
-}
-
-function Copy-VcRuntimeDlls {
-    param([Parameter(Mandatory)] [string] $DestinationDirectory)
-    # Validate the whole set before copying anything. Never fall back to SDK/bin.
-    $sources = Get-VcRuntimeDllSources
-    New-Item -ItemType Directory -Path $DestinationDirectory -Force -ErrorAction Stop | Out-Null
-    foreach ($name in (Get-VcRuntimeDllNames)) {
-        $source = $sources[$name]
-        $version = (Get-Item -LiteralPath $source).VersionInfo.FileVersion
-        Write-Host "MSVC runtime: $name version=$version source=$source"
-        Copy-Item -LiteralPath $source -Destination $DestinationDirectory -Force -ErrorAction Stop
-    }
-}
-
-function Confirm-VcRuntimeDlls {
-    param([Parameter(Mandatory)] [string] $DestinationDirectory)
-    $sources = Get-VcRuntimeDllSources
-    foreach ($name in (Get-VcRuntimeDllNames)) {
-        $source = $sources[$name]
-        $packaged = Join-Path $DestinationDirectory $name
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or
-            -not (Test-Path -LiteralPath $packaged -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $source -ErrorAction Stop).Hash -ne
-            (Get-FileHash -LiteralPath $packaged -ErrorAction Stop).Hash) {
-            throw "Packaged MSVC runtime '$name' does not match '$source'."
-        }
-    }
-    Write-Host "Verified all $($sources.Count) packaged MSVC runtime DLLs come from Visual Studio redist."
-}
-
-if ($DestinationDirectory) {
-    Copy-VcRuntimeDlls -DestinationDirectory $DestinationDirectory
 }
