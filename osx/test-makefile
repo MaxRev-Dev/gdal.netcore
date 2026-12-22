@@ -14,6 +14,8 @@ endif
 MISSING_PACKAGES=MaxRev.Gdal.LinuxRuntime.Minimal MaxRev.Gdal.WindowsRuntime.Minimal MaxRev.Gdal.Universal
 CLI_TEST_DIR=$(ROOT_DIR)/tests/MaxRev.Gdal.Core.Tests.CLI
 CLI_RID=osx-$(BUILD_ARCH)
+# `dotnet add package` is sometimes killed (exit 137) on macOS runners
+RETRY_KILLED=bash "$(ROOT_DIR)/shared/scripts/retry-killed.sh"
 
 any: test
 
@@ -29,13 +31,13 @@ test-restore:
 
 test-update:
 	-cd $(TEST_DIR_APP) && \
-		dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER)" -s $(NUGET_DIR)
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER)" -s $(NUGET_DIR)
 	-cd $(TEST_TARGET_AZ) && \
-		dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER)" -s $(NUGET_DIR)
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER)" -s $(NUGET_DIR)
 	-cd $(TEST_TARGET) && \
-		dotnet add package MaxRev.Gdal.MacosRuntime.Minimal.$(BUILD_ARCH) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR)
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.MacosRuntime.Minimal.$(BUILD_ARCH) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR)
 	-cd $(TEST_TARGET) && \
-		dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR)
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR)
 
 test-only: test-restore
 	cd $(TEST_TARGET) && \
@@ -44,11 +46,11 @@ test-only: test-restore
 test-cli:
 	rm -rf $(CLI_TEST_DIR)/bin $(CLI_TEST_DIR)/obj
 	cd $(CLI_TEST_DIR) && \
-		dotnet add package MaxRev.Gdal.CLI.$(CLI_RID) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.CLI.$(CLI_RID) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
 	cd $(CLI_TEST_DIR) && \
-		dotnet add package MaxRev.Gdal.MacosRuntime.Minimal.$(BUILD_ARCH) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.MacosRuntime.Minimal.$(BUILD_ARCH) -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
 	cd $(CLI_TEST_DIR) && \
-		dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
+		$(RETRY_KILLED) --restore *.csproj -- dotnet add package MaxRev.Gdal.Core -v "$(GDAL_VERSION)$(VERSION_SEP)$(PACKAGE_BUILD_NUMBER_OSX)" -s $(NUGET_DIR) --no-restore
 	cd $(CLI_TEST_DIR) && \
 		dotnet restore --ignore-failed-sources -s $(NUGET_DIR)
 	cd $(CLI_TEST_DIR) && \
