@@ -23,18 +23,33 @@ build: linkall
 	@echo "Bindings and drivers are ready to packaging!"
 	$(MAKE) -f gdal-makefile formats-output
 
-linkall: initdirs copy-deps copy-projdb collect-bindings copy-tools unique-native-names
+# 1: libferry stages the native files (libferry.sh). 0: go back to the ldd copy and
+# unique-native-names.sh rename, here or with `make -f collect-deps-makefile USE_LIBFERRY=0`.
+USE_LIBFERRY=1
+
+ifeq ($(USE_LIBFERRY),0)
+STAGE_NATIVE=copy-deps copy-tools rename-native
+else
+STAGE_NATIVE=libferry-native
+endif
+
+linkall: initdirs $(STAGE_NATIVE) copy-projdb collect-bindings verify-native
 	@echo "Libraries patched successfully"
 
-# Renames every bundled library except libgdal, the *_wrap libs and libgomp to
-# <name>-maxrev (issue #9), sets the SONAME to match and rewrites DT_NEEDED and
-# version requirements of all packaged libraries and tools; also sets the
+libferry-native:
+	bash ./libferry.sh $(PACKAGE_BUILD_ROOT)
+
+# Both ways rename every bundled library except libgdal, the *_wrap libs and libgomp to
+# <name>-maxrev (issue #9), set the SONAME to match and rewrite DT_NEEDED and
+# version requirements of all packaged libraries and tools; they also set the
 # libraries' RUNPATH to $ORIGIN. This includes OpenSSL: libssl-maxrev.so.3 cannot
 # shadow the system libssl.so.3 that .NET loads for HTTPS (#224).
+rename-native:
+	bash ./unique-native-names.sh rename $(OUTPUT) $(TOOLS_OUTPUT)
+
 # verify fails the build if anything still needs an original name or a library
 # we don't ship, smoke loads the result and runs gdalinfo and gdalsrsinfo.
-unique-native-names:
-	bash ./unique-native-names.sh rename $(OUTPUT) $(TOOLS_OUTPUT)
+verify-native:
 	bash ./unique-native-names.sh verify $(OUTPUT) $(TOOLS_OUTPUT)
 	EXPECTED_PROJ_VERSION=$(PROJ_VERSION) bash ./unique-native-names.sh smoke $(OUTPUT) $(TOOLS_OUTPUT) $(LIBSHARED)
 

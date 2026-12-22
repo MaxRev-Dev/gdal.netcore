@@ -39,8 +39,9 @@ set -euo pipefail
 SUFFIX="-maxrev"
 KEEP_REGEX='^lib(gdal\.so\.[0-9]+|.+_wrap\.so|gomp\.so\.[0-9]+)$'
 WRAPS="libgdal_wrap.so libogr_wrap.so libosr_wrap.so libgdalconst_wrap.so"
-# glibc and the GCC runtime; LIBS_TO_REMOVE in collect-deps-makefile keeps them out of
-# the package, so they are the only libraries a packaged ELF may need from the system.
+# glibc and the GCC runtime. libferry's system library policy keeps them out of the
+# package (LIBS_TO_REMOVE in collect-deps-makefile does on the old path), so they are
+# the only libraries a packaged ELF may need from the system.
 SYSTEM_LIBS="libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libresolv.so.2
 libutil.so.1 libcrypt.so.1 libstdc++.so.6 libgcc_s.so.1 ld-linux-x86-64.so.2
 ld-linux-aarch64.so.1 linux-vdso.so.1"
