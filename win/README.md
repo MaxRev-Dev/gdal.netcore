@@ -54,7 +54,7 @@ support. GDAL and SpatiaLite link that same build. The Windows build checks
 its version against `PROJ_VERSION` in `shared/GdalCore.opt`, which also pins
 Linux and macOS. The package includes the matching `proj.db`, and the SQLite
 driver gives SpatiaLite the database path selected by GDAL. Packaging checks
-that the PROJ DLL imports TIFF, and the native bundle step requires exactly one
+that the PROJ DLL imports curl and TIFF, and the native bundle step requires exactly one
 renamed PROJ DLL in the NuGet package.
 
 ### Building: (in PowerShell)

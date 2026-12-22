@@ -1082,8 +1082,11 @@ function Copy-NativeFiles {
     }
 
     $projDll = "$vcpkgBin\proj_$($env:PROJ_VERSION.Split('.')[0]).dll"
-    if (-not ((& dumpbin /nologo /dependents $projDll) -match '^\s*tiff\.dll$')) {
-        throw "$projDll must import tiff.dll to read GeoTIFF grids."
+    $projImports = & dumpbin /nologo /dependents $projDll
+    foreach ($name in 'libcurl.dll', 'tiff.dll') {
+        if (-not ($projImports -match "^\s*$([regex]::Escape($name))$")) {
+            throw "$projDll must import $name to retain network and GeoTIFF grid support."
+        }
     }
 }
 
