@@ -73,7 +73,7 @@ RUN if [ $BUILDPLATFORM = "linux/arm64" ]; \
 RUN echo "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1" >> /tmp/gdal-netcore-env;
 
 # Isolate the manifest selection so vcpkg layers only see Linux inputs.
-FROM --platform=$BUILDPLATFORM python:3.11-slim-bookworm AS linux-manifest
+FROM --platform=$BUILDPLATFORM python:3.15-slim-bookworm AS linux-manifest
 COPY shared/scripts/vcpkg-manifest.py shared/vcpkg.json /tmp/
 RUN python /tmp/vcpkg-manifest.py /tmp/vcpkg.json linux-dynamic > /vcpkg.json
 
